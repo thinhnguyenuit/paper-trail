@@ -18,3 +18,22 @@ build-backend = "uv_build"
 
 [tool.fastapi]
 entrypoint = "src.paper_trail.main:api"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.coverage.run]
+source = ["src/paper_trail"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
