@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Lint, Type Check, and Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Run ruff check
+        run: uv run --no-sync ruff check --output-format=github
+
+      - name: Run ruff format check
+        run: uv run --no-sync ruff format --check
+
+      - name: Run ty check
+        run: uv run --no-sync ty check --output-format github
+
+      - name: Run pytest with coverage
+        run: uv run --no-sync pytest --cov --cov-report=term-missing --cov-fail-under=90
