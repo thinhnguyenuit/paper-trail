@@ -4,9 +4,7 @@ version = "0.1.0"
 description = "A financial RAG system"
 readme = "README.md"
 requires-python = ">=3.15"
-dependencies = [
-    "fastapi[standard]>=0.168.3",
-]
+dependencies = ["fastapi[standard]>=0.168.3", "openai>=3.74.1", "pydantic-settings>=2.16.4"]
 
 [project.scripts]
 paper-trail = "paper_trail:main"
@@ -17,15 +15,10 @@ build-backend = "uv_build"
 
 
 [tool.fastapi]
-entrypoint = "src.paper_trail.main:api"
+entrypoint = "paper_trail.app:api"
 
 [dependency-groups]
-dev = [
-    "pytest>=9.2.0",
-    "pytest-cov>=7.1.0",
-    "ruff>=0.17.8",
-    "ty>=1.5.0",
-]
+dev = ["pytest>=9.2.0", "pytest-cov>=7.1.0", "ruff>=0.17.8", "ty>=1.5.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -37,3 +30,9 @@ source = ["src/paper_trail"]
 [tool.coverage.report]
 fail_under = 90
 show_missing = true
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+extend-select = ["I"]
