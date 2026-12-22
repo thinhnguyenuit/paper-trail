@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from src.paper_trail.api import api_router
+from paper_trail.api import api_router
 
 api = FastAPI()
 

@@ -1,6 +1,6 @@
 from fastapi.testclient import TestClient
 
-from src.paper_trail.main import api
+from paper_trail.app import api
 
 client = TestClient(api)
 
