@@ -10,7 +10,8 @@ from fastapi.testclient import TestClient
 
 from paper_trail.app import api
 from paper_trail.config import Settings, get_settings
-from paper_trail.integrations.llm.client import get_llm_provider
+from paper_trail.dependencies import get_llm_provider
+from paper_trail.integrations.llm.exceptions import LLMUnavailable
 from paper_trail.integrations.llm.schema import ChatMessage
 
 
@@ -26,7 +27,7 @@ def chat_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 @pytest.fixture
 def client(chat_model: AsyncMock) -> Iterator[TestClient]:
-    with TestClient(api, raise_server_exceptions=False) as client:
+    with TestClient(api) as client:
         yield client
 
 
@@ -75,9 +76,9 @@ def test_chat_rejects_unknown_conversation(client: TestClient, chat_model: Async
 def test_chat_does_not_persist_failed_turn(client: TestClient, chat_model: AsyncMock) -> None:
     first = client.post("/v1/chat", json={"msg": "Hi there"})
     conversation_id = first.json()["conversation_id"]
-    chat_model.side_effect = RuntimeError("Model unavailable")
+    chat_model.side_effect = LLMUnavailable()
     failed = client.post("/v1/chat", json={"msg": "Failed turn", "conversation_id": conversation_id})
-    assert failed.status_code == 500
+    assert failed.status_code == 503
 
     chat_model.side_effect = None
     retry = client.post("/v1/chat", json={"msg": "Retry", "conversation_id": conversation_id})
