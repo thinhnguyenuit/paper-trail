@@ -2,13 +2,14 @@ from collections.abc import AsyncIterator
 from typing import Protocol
 
 from openai import AsyncOpenAI
+from openai.types.responses import ResponseInputParam
 
 from paper_trail.config import get_settings
-from paper_trail.integrations.llm.schema import AIProvider
+from paper_trail.integrations.llm.schema import AIProvider, ChatMessage
 
 
 class AIClient(Protocol):
-    async def chat(self, message: str) -> str: ...
+    async def chat(self, message: str | list[ChatMessage]) -> str: ...
 
 
 class OllamaOpenAI:
@@ -16,8 +17,13 @@ class OllamaOpenAI:
         self.client = client
         self.model = model
 
-    async def chat(self, message: str) -> str:
-        response = await self.client.responses.create(model=self.model, input=message)
+    async def chat(self, message: str | list[ChatMessage]) -> str:
+        response_input: str | ResponseInputParam
+        if isinstance(message, str):
+            response_input = message
+        else:
+            response_input = [{"role": item["role"], "content": item["content"]} for item in message]
+        response = await self.client.responses.create(model=self.model, input=response_input)
         return response.output_text
 
 
