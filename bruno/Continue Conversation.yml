@@ -1,0 +1,16 @@
+info:
+  name: Continue Conversation
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{base_url}}/v1/chat"
+  body:
+    type: json
+    data: |-
+      {
+        "msg": "Give me an example.",
+        "conversation_id": "{{conversation_id}}"
+      }
+  auth: inherit

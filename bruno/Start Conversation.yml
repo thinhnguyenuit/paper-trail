@@ -1,0 +1,30 @@
+info:
+  name: Start Conversation
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{base_url}}/v1/chat"
+  body:
+    type: json
+    data: |-
+      {
+        "msg": "What is a balance sheet?"
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        if (res.getStatus() === 200) {
+          bru.setVar("conversation_id", res.getBody().conversation_id);
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
