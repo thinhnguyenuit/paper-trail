@@ -7,7 +7,7 @@ import pytest
 
 from paper_trail.config import Settings, get_settings
 from paper_trail.integrations.llm.client import OllamaOpenAI, get_llm_provider
-from paper_trail.integrations.llm.schema import AIProvider
+from paper_trail.integrations.llm.schema import AIProvider, ChatMessage
 
 
 def test_ollama_openai_uses_configured_model() -> None:
@@ -19,6 +19,22 @@ def test_ollama_openai_uses_configured_model() -> None:
 
     assert result == "hello world"
     mock_client.responses.create.assert_awaited_once_with(model="custom-model:7b", input="ping")
+
+
+def test_ollama_openai_passes_ordered_chat_history() -> None:
+    mock_client = MagicMock()
+    mock_client.responses.create = AsyncMock(return_value=SimpleNamespace(output_text="yes"))
+    provider = OllamaOpenAI(client=mock_client, model="custom-model:7b")
+
+    history: list[ChatMessage] = [
+        {"role": "user", "content": "Hi"},
+        {"role": "assistant", "content": "Hello"},
+        {"role": "user", "content": "Remember me?"},
+    ]
+    result = asyncio.run(provider.chat(history))
+
+    assert result == "yes"
+    mock_client.responses.create.assert_awaited_once_with(model="custom-model:7b", input=history)
 
 
 def test_get_llm_provider_yields_ollama_and_closes_client() -> None:
