@@ -5,10 +5,15 @@ from uuid import UUID
 
 from starlette.concurrency import run_in_threadpool
 
+from paper_trail.conversations.repository import ConversationTurn
+
 
 class SQLiteConversationRepository:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, history_turn_limit: int) -> None:
         self.path = path
+        self.history_turn_limit = history_turn_limit
+
+    def initialize(self) -> None:
         with closing(sqlite3.connect(self.path)) as connection, connection:
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS conversation_turns (
@@ -20,20 +25,22 @@ class SQLiteConversationRepository:
                 )
             """)
 
-    async def get_turns(self, conversation_id: UUID) -> list[tuple[str, str]]:
+    async def get_turns(self, conversation_id: UUID) -> list[ConversationTurn]:
         return await run_in_threadpool(self._get_turns, conversation_id)
 
-    def _get_turns(self, conversation_id: UUID) -> list[tuple[str, str]]:
+    def _get_turns(self, conversation_id: UUID) -> list[ConversationTurn]:
         with closing(sqlite3.connect(self.path)) as connection:
-            return connection.execute(
+            rows = connection.execute(
                 """
-                SELECT user_message, assistant_reply
+                SELECT turn_number, user_message, assistant_reply
                 FROM conversation_turns
                 WHERE conversation_id = ?
-                ORDER BY turn_number
+                ORDER BY turn_number DESC
+                LIMIT ?
                 """,
-                (str(conversation_id),),
+                (str(conversation_id), self.history_turn_limit),
             ).fetchall()
+        return [ConversationTurn(*row) for row in reversed(rows)]
 
     async def append_turn(self, conversation_id: UUID, turn_number: int, message: str, reply: str) -> bool:
         return await run_in_threadpool(self._append_turn, conversation_id, turn_number, message, reply)

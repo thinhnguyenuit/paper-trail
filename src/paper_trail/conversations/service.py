@@ -18,14 +18,15 @@ async def handle_conversation(message: Message, client: AIClient, repository: Co
             raise ConversationNotFound
 
     history: list[ChatMessage] = []
-    for user_message, assistant_reply in turns:
-        history.append({"role": "user", "content": user_message})
-        history.append({"role": "assistant", "content": assistant_reply})
+    for turn in turns:
+        history.append({"role": "user", "content": turn.user_message})
+        history.append({"role": "assistant", "content": turn.assistant_reply})
     history.append({"role": "user", "content": message.msg})
     reply = await client.chat(history)
 
     # Save only completed turns. A concurrent request may have already used this turn number.
-    saved = await repository.append_turn(conversation_id, len(turns), message.msg, reply)
+    next_turn = turns[-1].number + 1 if turns else 0
+    saved = await repository.append_turn(conversation_id, next_turn, message.msg, reply)
     if not saved:
         raise ConversationConflict
 

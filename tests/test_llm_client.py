@@ -1,108 +1,117 @@
-import asyncio
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx2
 import pytest
+from fastapi.testclient import TestClient
+from openai import APIConnectionError, APIError, APITimeoutError
+from pydantic import ValidationError
 
+from paper_trail.app import api
 from paper_trail.config import Settings, get_settings
-from paper_trail.integrations.llm.client import OllamaOpenAI, get_llm_provider
-from paper_trail.integrations.llm.schema import AIProvider, ChatMessage
 
 
-def test_ollama_openai_uses_configured_model() -> None:
-    mock_client = MagicMock()
-    mock_client.responses.create = AsyncMock(return_value=SimpleNamespace(output_text="hello world"))
-
-    provider = OllamaOpenAI(client=mock_client, model="custom-model:7b")
-    result = asyncio.run(provider.chat("ping"))
-
-    assert result == "hello world"
-    mock_client.responses.create.assert_awaited_once_with(model="custom-model:7b", input="ping")
-
-
-def test_ollama_openai_passes_ordered_chat_history() -> None:
-    mock_client = MagicMock()
-    mock_client.responses.create = AsyncMock(return_value=SimpleNamespace(output_text="yes"))
-    provider = OllamaOpenAI(client=mock_client, model="custom-model:7b")
-
-    history: list[ChatMessage] = [
-        {"role": "user", "content": "Hi"},
-        {"role": "assistant", "content": "Hello"},
-        {"role": "user", "content": "Remember me?"},
-    ]
-    result = asyncio.run(provider.chat(history))
-
-    assert result == "yes"
-    mock_client.responses.create.assert_awaited_once_with(model="custom-model:7b", input=history)
-
-
-def test_get_llm_provider_yields_ollama_and_closes_client() -> None:
-    custom_settings = Settings(
-        _env_file=None,  # type: ignore[call-arg]
-        llm_provider=AIProvider.ollama,
-        ollama_url="http://example.local:11434/v1",
-        ollama_key="test-key",
-        ollama_model="test-model:3b",
+@pytest.fixture
+def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
+    config = Settings(
+        conversation_db_path=tmp_path / "chat.db",
+        history_turn_limit=2,
+        ollama_model="test-model",
+        ollama_key="private-key",
+        ollama_url="http://example.local/v1",
+        llm_timeout_seconds=15,
+        llm_max_retries=1,
     )
-    mock_openai_instance = MagicMock()
-    mock_openai_instance.close = AsyncMock()
+    monkeypatch.setitem(api.dependency_overrides, get_settings, lambda: config)
+    return config
 
-    async def run() -> None:
-        with (
-            patch("paper_trail.integrations.llm.client.get_settings", return_value=custom_settings),
-            patch(
-                "paper_trail.integrations.llm.client.AsyncOpenAI",
-                return_value=mock_openai_instance,
-            ) as mock_openai_cls,
-        ):
-            gen = get_llm_provider()
-            provider = await anext(gen)
-            assert isinstance(provider, OllamaOpenAI)
-            assert provider.client is mock_openai_instance
-            assert provider.model == "test-model:3b"
-            mock_openai_cls.assert_called_once_with(
-                base_url="http://example.local:11434/v1",
-                api_key="test-key",
+
+def test_resources_and_history_window(settings: Settings) -> None:
+    assert "private-key" not in repr(settings)
+    with patch("paper_trail.dependencies.AsyncOpenAI") as factory:
+        sdk = factory.return_value.__aenter__.return_value
+        create = sdk.responses.create = AsyncMock(return_value=SimpleNamespace(status="completed", output_text="ok"))
+        with TestClient(api) as client:
+            assert settings.conversation_db_path.exists()
+            conversation_id = None
+            for msg in ("one", "two", "three", "four", "five"):
+                response = client.post("/v1/chat", json={"msg": msg, "conversation_id": conversation_id})
+                assert response.status_code == 200
+                conversation_id = response.json()["conversation_id"]
+            factory.assert_called_once_with(
+                base_url="http://example.local/v1", api_key="private-key", timeout=15, max_retries=1
             )
-            with pytest.raises(StopAsyncIteration):
-                await anext(gen)
+            create.assert_awaited_with(
+                model="test-model",
+                input=[
+                    {"role": "user", "content": "three"},
+                    {"role": "assistant", "content": "ok"},
+                    {"role": "user", "content": "four"},
+                    {"role": "assistant", "content": "ok"},
+                    {"role": "user", "content": "five"},
+                ],
+            )
+        factory.return_value.__aexit__.assert_awaited_once()
 
-    asyncio.run(run())
-    mock_openai_instance.close.assert_awaited_once()
+
+request = httpx2.Request("POST", "http://example.local/v1/responses")
 
 
-def test_get_llm_provider_raises_for_unsupported_provider() -> None:
-    unsupported_settings = Settings(
-        _env_file=None,  # type: ignore[call-arg]
-        llm_provider=AIProvider.openai,
-    )
+@pytest.mark.parametrize(
+    ("failure", "status"),
+    [
+        (SimpleNamespace(status="incomplete", output_text="partial"), 502),
+        (SimpleNamespace(status="completed", output_text="  "), 502),
+        (APIError("private error", request, body=None), 502),
+        (APIConnectionError(request=request), 503),
+        (APITimeoutError(request=request), 504),
+    ],
+)
+def test_failed_responses_are_not_saved(settings: Settings, failure: object, status: int) -> None:
+    sdk = MagicMock()
+    success = SimpleNamespace(status="completed", output_text="ok")
+    sdk.responses.create = AsyncMock(side_effect=[success, failure, success])
+    with patch("paper_trail.dependencies.AsyncOpenAI") as factory:
+        factory.return_value.__aenter__.return_value = sdk
+        with TestClient(api) as client:
+            first = client.post("/v1/chat", json={"msg": "one"})
+            conversation_id = first.json()["conversation_id"]
+            failed = client.post("/v1/chat", json={"msg": "two", "conversation_id": conversation_id})
+            assert failed.status_code == status
+            assert "private" not in failed.text
+            retry = client.post("/v1/chat", json={"msg": "retry", "conversation_id": conversation_id})
+            assert retry.status_code == 200
+            sdk.responses.create.assert_awaited_with(
+                model=settings.ollama_model,
+                input=[
+                    {"role": "user", "content": "one"},
+                    {"role": "assistant", "content": "ok"},
+                    {"role": "user", "content": "retry"},
+                ],
+            )
 
-    async def run() -> Any:
-        with patch("paper_trail.integrations.llm.client.get_settings", return_value=unsupported_settings):
-            gen = get_llm_provider()
-            return await anext(gen)
 
-    with pytest.raises(ValueError, match="Unsupported LLM provider"):
-        asyncio.run(run())
+def test_unsupported_provider_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    with pytest.raises(ValidationError, match="llm_provider"):
+        Settings()
 
 
 def test_settings_defaults_without_env_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("OLLAMA_KEY", raising=False)
-    monkeypatch.delenv("OLLAMA_URL", raising=False)
-    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
-    monkeypatch.delenv("LLM_PROVIDER", raising=False)
-
+    for field in Settings.model_fields:
+        monkeypatch.delenv(field.upper(), raising=False)
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
-    assert settings.llm_provider == AIProvider.ollama
-    assert settings.ollama_url == "http://localhost:11434/v1"
-    assert settings.ollama_key == "ollama"
+    assert settings.llm_provider == "ollama"
+    assert str(settings.ollama_url) == "http://localhost:11434/v1"
+    assert settings.ollama_key.get_secret_value() == "ollama"
     assert settings.ollama_model == "ornith-1.5:9b"
+    assert settings.history_turn_limit == 20
+    assert settings.llm_timeout_seconds == 60
+    assert settings.llm_max_retries == 0
 
 
 def test_get_settings_is_cached() -> None:
     get_settings.cache_clear()
-    first = get_settings()
-    second = get_settings()
-    assert first is second
+    assert get_settings() is get_settings()
     get_settings.cache_clear()
