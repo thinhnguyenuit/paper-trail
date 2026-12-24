@@ -1,14 +1,26 @@
 from fastapi import APIRouter, HTTPException
 
 from paper_trail.conversations.exceptions import ConversationConflict, ConversationNotFound
-from paper_trail.conversations.schema import ChatResponse, Message
+from paper_trail.conversations.schema import ChatResponse, ErrorResponse, Message
 from paper_trail.conversations.service import handle_conversation
 from paper_trail.dependencies import AIClientDep, ConversationRepositoryDep
 
-router = APIRouter()
+router = APIRouter(tags=["Conversations"])
 
 
-@router.post("")
+@router.post(
+    "",
+    summary="Start or continue a conversation",
+    max_body_size=256 * 1024,
+    responses={
+        404: {"model": ErrorResponse, "description": "Conversation not found"},
+        409: {"model": ErrorResponse, "description": "Conversation changed; retry the request"},
+        413: {"description": "Request exceeds 256 KiB"},
+        502: {"model": ErrorResponse, "description": "Invalid model response"},
+        503: {"model": ErrorResponse, "description": "Model unavailable"},
+        504: {"model": ErrorResponse, "description": "Model request timed out"},
+    },
+)
 async def chat(message: Message, ai_client: AIClientDep, repository: ConversationRepositoryDep) -> ChatResponse:
     try:
         return await handle_conversation(message, ai_client, repository)

@@ -1,10 +1,15 @@
-from http import HTTPStatus
+from typing import Literal
 
 from fastapi import APIRouter
+from pydantic import BaseModel, Field
 
-router = APIRouter()
+router = APIRouter(tags=["Health"])
+
+
+class HealthResponse(BaseModel):
+    status: Literal["Healthy"] = Field(default="Healthy", serialization_alias="200")
 
 
 @router.get("")
-def health_check():
-    return {HTTPStatus.OK: "Healthy"}
+async def health_check() -> HealthResponse:
+    return HealthResponse()
