@@ -7,15 +7,14 @@ from paper_trail.integrations.llm.exceptions import LLMInvalidResponse, LLMTimeo
 from paper_trail.integrations.llm.schema import ChatMessage
 
 
-class OllamaOpenAI:
-    def __init__(self, client: AsyncOpenAI, model: str) -> None:
+class OpenAIClient:
+    def __init__(self, client: AsyncOpenAI) -> None:
         self.client = client
-        self.model = model
 
-    async def chat(self, messages: Sequence[ChatMessage]) -> str:
+    async def chat(self, messages: Sequence[ChatMessage], *, model: str) -> str:
         response_input: ResponseInputParam = [{"role": item["role"], "content": item["content"]} for item in messages]
         try:
-            response = await self.client.responses.create(model=self.model, input=response_input)
+            response = await self.client.responses.create(model=model, input=response_input)
         except APITimeoutError as exc:
             raise LLMTimeout from exc
         except (APIConnectionError, RateLimitError, InternalServerError) as exc:

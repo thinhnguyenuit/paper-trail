@@ -10,7 +10,8 @@ http:
     type: json
     data: |-
       {
-        "msg": "What is a balance sheet?"
+        "msg": "What is a balance sheet?",
+        "model": "{{model}}"
       }
   auth: inherit
 

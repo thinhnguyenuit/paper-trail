@@ -22,7 +22,7 @@ async def handle_conversation(message: Message, client: AIClient, repository: Co
         history.append({"role": "user", "content": turn.user_message})
         history.append({"role": "assistant", "content": turn.assistant_reply})
     history.append({"role": "user", "content": message.msg})
-    reply = await client.chat(history)
+    reply = await client.chat(history, model=message.model)
 
     # Save only completed turns. A concurrent request may have already used this turn number.
     next_turn = turns[-1].number + 1 if turns else 0
