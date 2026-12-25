@@ -11,6 +11,7 @@ http:
     data: |-
       {
         "msg": "Give me an example.",
+        "model": "{{model}}",
         "conversation_id": "{{conversation_id}}"
       }
   auth: inherit
