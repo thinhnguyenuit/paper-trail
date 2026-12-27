@@ -1,0 +1,91 @@
+name: Provider Compatibility
+
+on:
+  workflow_dispatch:
+    inputs:
+      ollama_version:
+        description: Pinned Ollama Docker image tag (>= 0.13.3 for /v1/responses support)
+        required: false
+        default: "0.40.26"
+        type: string
+      model:
+        description: Pinned Ollama chat model tag to pull and test
+        required: false
+        default: "qwen2.5:0.5b"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ollama-compatibility:
+    name: Pinned Ollama Compatibility Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      OLLAMA_VERSION: ${{ inputs.ollama_version || '0.40.26' }}
+      OLLAMA_MODEL: ${{ inputs.model || 'qwen2.5:0.5b' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Start pinned Ollama container
+        run: |
+          docker run -d \
+            --name ollama \
+            -p 127.0.0.1:11434:11434 \
+            "ollama/ollama:${OLLAMA_VERSION}"
+
+          for attempt in $(seq 1 30); do
+            if version_json="$(curl -fsS --noproxy 127.0.0.1 http://127.0.0.1:11434/api/version 2>/dev/null)"; then
+              echo "Ollama ready: ${version_json}"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "Timed out waiting for Ollama to become ready" >&2
+          docker logs --tail 100 ollama || true
+          exit 1
+
+      - name: Verify pinned Ollama version
+        run: |
+          actual_version="$(curl -fsS --noproxy 127.0.0.1 http://127.0.0.1:11434/api/version | jq -r '.version')"
+          echo "Reported Ollama version: ${actual_version}"
+          if [ "${actual_version#v}" != "${OLLAMA_VERSION#v}" ]; then
+            echo "Expected Ollama version ${OLLAMA_VERSION}, got ${actual_version}" >&2
+            exit 1
+          fi
+
+      - name: Pull pinned Ollama model
+        run: docker exec ollama ollama pull "${OLLAMA_MODEL}"
+
+      - name: Run provider compatibility tests
+        env:
+          TEST_OLLAMA_COMPAT: "1"
+          TEST_OLLAMA_EXPECTED_VERSION: ${{ inputs.ollama_version || '0.40.26' }}
+          TEST_LLM_MODEL: ${{ inputs.model || 'qwen2.5:0.5b' }}
+          TEST_PROVIDER_URL: http://127.0.0.1:11434/v1
+          TEST_PROVIDER_KEY: ollama
+          NO_PROXY: 127.0.0.1,localhost
+        run: uv run --no-sync pytest tests/test_provider_compatibility.py -v
+
+      - name: Print Ollama logs on failure
+        if: failure()
+        run: docker logs --tail 100 ollama || true
+
+      - name: Stop Ollama container
+        if: always()
+        run: docker rm -f ollama || true
