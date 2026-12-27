@@ -9,6 +9,7 @@ from paper_trail.conversations.postgres_repository import PostgresConversationRe
 from paper_trail.conversations.repository import ConversationRepository
 from paper_trail.integrations.llm.client import AIClient
 from paper_trail.integrations.llm.openai import OpenAIClient
+from paper_trail.limits.controller import PostgresResourceLimiter, ResourceLimiter
 from paper_trail.protection.service import DataRetentionService, DeletionTarget
 
 SettingsDep = Annotated[Settings, Depends(get_settings, scope="lifespan")]
@@ -32,12 +33,25 @@ async def get_conversation_repository(settings: SettingsDep) -> ConversationRepo
     )
 
 
+def get_resource_limiter(settings: SettingsDep) -> ResourceLimiter:
+    return PostgresResourceLimiter(
+        settings.database_url.get_secret_value(),
+        user_quota_requests=settings.user_quota_requests,
+        user_quota_window_seconds=settings.user_quota_window_seconds,
+        max_concurrent_inferences=settings.max_concurrent_inferences,
+        inference_queue_timeout_seconds=settings.inference_queue_timeout_seconds,
+        retry_after_seconds=settings.retry_after_seconds,
+        inference_lease_ttl_seconds=settings.inference_lease_ttl_seconds,
+    )
+
+
 def get_deletion_targets() -> Sequence[DeletionTarget]:
     return ()
 
 
 AIClientDep = Annotated[AIClient, Depends(get_ai_client, scope="lifespan")]
 ConversationRepositoryDep = Annotated[ConversationRepository, Depends(get_conversation_repository, scope="lifespan")]
+ResourceLimiterDep = Annotated[ResourceLimiter, Depends(get_resource_limiter, scope="lifespan")]
 DeletionTargetsDep = Annotated[Sequence[DeletionTarget], Depends(get_deletion_targets, scope="lifespan")]
 
 

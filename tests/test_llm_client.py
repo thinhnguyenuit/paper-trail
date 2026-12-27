@@ -69,6 +69,12 @@ def test_settings_defaults_without_env_file(monkeypatch: pytest.MonkeyPatch) -> 
     assert settings.auth_issuer is None
     assert settings.auth_audience is None
     assert settings.auth_algorithms == ("RS256", "ES256")
+    assert settings.user_quota_requests == 60
+    assert settings.user_quota_window_seconds == 60
+    assert settings.max_concurrent_inferences == 8
+    assert settings.inference_queue_timeout_seconds == 5.0
+    assert settings.retry_after_seconds == 5
+    assert settings.inference_lease_ttl_seconds == 120
 
 
 def test_get_settings_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
