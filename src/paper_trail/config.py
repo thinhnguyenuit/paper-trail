@@ -5,6 +5,8 @@ from typing import Annotated, Self
 from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from paper_trail.conversations.context import ContextBudget
+
 ASYMMETRIC_JWT_ALGORITHMS: frozenset[str] = frozenset(
     {"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"}
 )
@@ -29,6 +31,10 @@ class Settings(BaseSettings):
 
     database_url: SecretStr = Field(min_length=1)
     history_turn_limit: int = Field(default=20, gt=0)
+    context_window_tokens: int = Field(default=8192, gt=0)
+    system_instructions_token_budget: int = Field(default=512, ge=0)
+    retrieved_passages_token_budget: int = Field(default=1024, ge=0)
+    model_output_token_budget: int = Field(default=1024, gt=0)
     llm_timeout_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
     llm_max_retries: int = Field(default=0, ge=0)
 
@@ -93,6 +99,20 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def validate_context_budget_settings(self) -> Self:
+        reserved = (
+            self.system_instructions_token_budget
+            + self.retrieved_passages_token_budget
+            + self.model_output_token_budget
+        )
+        if reserved >= self.context_window_tokens:
+            raise ValueError(
+                "system_instructions_token_budget + retrieved_passages_token_budget + "
+                "model_output_token_budget must be less than context_window_tokens"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_auth_settings(self) -> Self:
         if self.auth_jwt_secret is not None and not self.auth_jwt_secret.get_secret_value().strip():
             raise ValueError("auth_jwt_secret must not be blank")
@@ -118,6 +138,15 @@ class Settings(BaseSettings):
             self.auth_algorithms = DEFAULT_JWKS_ALGORITHMS
 
         return self
+
+    @property
+    def context_budget(self) -> ContextBudget:
+        return ContextBudget(
+            context_window_tokens=self.context_window_tokens,
+            system_instructions_tokens=self.system_instructions_token_budget,
+            retrieved_passages_tokens=self.retrieved_passages_token_budget,
+            model_output_tokens=self.model_output_token_budget,
+        )
 
 
 @lru_cache

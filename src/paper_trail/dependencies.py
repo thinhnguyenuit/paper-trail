@@ -5,6 +5,7 @@ from fastapi import Depends
 from openai import AsyncOpenAI
 
 from paper_trail.config import Settings, get_settings
+from paper_trail.conversations.context import ContextBudget
 from paper_trail.conversations.postgres_repository import PostgresConversationRepository
 from paper_trail.conversations.repository import ConversationRepository
 from paper_trail.integrations.llm.client import AIClient
@@ -13,6 +14,10 @@ from paper_trail.limits.controller import PostgresResourceLimiter, ResourceLimit
 from paper_trail.protection.service import DataRetentionService, DeletionTarget
 
 SettingsDep = Annotated[Settings, Depends(get_settings, scope="lifespan")]
+
+
+def get_context_budget(settings: SettingsDep) -> ContextBudget:
+    return settings.context_budget
 
 
 async def get_ai_client(settings: SettingsDep) -> AsyncIterator[AIClient]:
@@ -50,6 +55,7 @@ def get_deletion_targets() -> Sequence[DeletionTarget]:
 
 
 AIClientDep = Annotated[AIClient, Depends(get_ai_client, scope="lifespan")]
+ContextBudgetDep = Annotated[ContextBudget, Depends(get_context_budget, scope="lifespan")]
 ConversationRepositoryDep = Annotated[ConversationRepository, Depends(get_conversation_repository, scope="lifespan")]
 ResourceLimiterDep = Annotated[ResourceLimiter, Depends(get_resource_limiter, scope="lifespan")]
 DeletionTargetsDep = Annotated[Sequence[DeletionTarget], Depends(get_deletion_targets, scope="lifespan")]
