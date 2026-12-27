@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import Annotated
 
 from fastapi import Depends
@@ -9,6 +9,7 @@ from paper_trail.conversations.postgres_repository import PostgresConversationRe
 from paper_trail.conversations.repository import ConversationRepository
 from paper_trail.integrations.llm.client import AIClient
 from paper_trail.integrations.llm.openai import OpenAIClient
+from paper_trail.protection.service import DataRetentionService, DeletionTarget
 
 SettingsDep = Annotated[Settings, Depends(get_settings, scope="lifespan")]
 
@@ -24,8 +25,27 @@ async def get_ai_client(settings: SettingsDep) -> AsyncIterator[AIClient]:
 
 
 async def get_conversation_repository(settings: SettingsDep) -> ConversationRepository:
-    return PostgresConversationRepository(settings.database_url.get_secret_value(), settings.history_turn_limit)
+    return PostgresConversationRepository(
+        settings.database_url.get_secret_value(),
+        settings.history_turn_limit,
+        retention_days=settings.message_retention_days,
+    )
+
+
+def get_deletion_targets() -> Sequence[DeletionTarget]:
+    return ()
 
 
 AIClientDep = Annotated[AIClient, Depends(get_ai_client, scope="lifespan")]
 ConversationRepositoryDep = Annotated[ConversationRepository, Depends(get_conversation_repository, scope="lifespan")]
+DeletionTargetsDep = Annotated[Sequence[DeletionTarget], Depends(get_deletion_targets, scope="lifespan")]
+
+
+def get_retention_service(
+    repository: ConversationRepositoryDep,
+    deletion_targets: DeletionTargetsDep,
+) -> DataRetentionService:
+    return DataRetentionService(repository, extra_targets=deletion_targets)
+
+
+DataRetentionServiceDep = Annotated[DataRetentionService, Depends(get_retention_service, scope="lifespan")]

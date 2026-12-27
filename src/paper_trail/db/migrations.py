@@ -30,6 +30,13 @@ conversation_turns_table = sa.Table(
     sa.Column("user_message", sa.LargeBinary(), nullable=False),
     sa.Column("assistant_reply", sa.LargeBinary(), nullable=False),
     sa.Column("owner_id", sa.Text(), nullable=True),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        nullable=False,
+        server_default=sa.text("CURRENT_TIMESTAMP"),
+    ),
+    sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
     sa.CheckConstraint("turn_number >= 0", name="conversation_turns_turn_number_check"),
     sa.CheckConstraint(
         "owner_id IS NULL OR length(trim(owner_id)) > 0",
@@ -37,6 +44,7 @@ conversation_turns_table = sa.Table(
     ),
     sa.PrimaryKeyConstraint("conversation_id", "turn_number"),
     sa.Index("ix_conversation_turns_owner_conversation", "owner_id", "conversation_id"),
+    sa.Index("ix_conversation_turns_expires_at", "expires_at"),
 )
 
 
