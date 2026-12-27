@@ -61,6 +61,11 @@ def test_settings_defaults_without_env_file(monkeypatch: pytest.MonkeyPatch) -> 
     assert settings.history_turn_limit == 20
     assert settings.llm_timeout_seconds == 60
     assert settings.llm_max_retries == 0
+    assert settings.auth_jwks_url is None
+    assert settings.auth_jwt_secret is None
+    assert settings.auth_issuer is None
+    assert settings.auth_audience is None
+    assert settings.auth_algorithms == ("RS256", "ES256")
 
 
 def test_get_settings_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:

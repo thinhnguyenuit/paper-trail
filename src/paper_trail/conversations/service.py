@@ -11,18 +11,19 @@ from paper_trail.integrations.llm.schema import ChatMessage
 @dataclass(frozen=True, slots=True)
 class PendingTurn:
     conversation_id: UUID
+    owner_id: str
     number: int
     message: Message
     history: list[ChatMessage]
 
 
-async def prepare_turn(message: Message, repository: ConversationRepository) -> PendingTurn:
+async def prepare_turn(message: Message, repository: ConversationRepository, owner_id: str) -> PendingTurn:
     conversation_id = message.conversation_id
     if conversation_id is None:
         conversation_id = uuid4()
         turns = []
     else:
-        turns = await repository.get_turns(conversation_id)
+        turns = await repository.get_turns(conversation_id, owner_id)
         if not turns:
             raise ConversationNotFound
 
@@ -32,19 +33,21 @@ async def prepare_turn(message: Message, repository: ConversationRepository) -> 
         history.append({"role": "assistant", "content": turn.assistant_reply})
     history.append({"role": "user", "content": message.msg})
     next_turn = turns[-1].number + 1 if turns else 0
-    return PendingTurn(conversation_id, next_turn, message, history)
+    return PendingTurn(conversation_id, owner_id, next_turn, message, history)
 
 
 async def save_turn(turn: PendingTurn, reply: str, repository: ConversationRepository) -> ChatResponse:
     # Save only completed turns. A concurrent request may have already used this turn number.
-    saved = await repository.append_turn(turn.conversation_id, turn.number, turn.message.msg, reply)
+    saved = await repository.append_turn(turn.conversation_id, turn.owner_id, turn.number, turn.message.msg, reply)
     if not saved:
         raise ConversationConflict
 
     return ChatResponse(reply=reply, conversation_id=turn.conversation_id)
 
 
-async def handle_conversation(message: Message, client: AIClient, repository: ConversationRepository) -> ChatResponse:
-    turn = await prepare_turn(message, repository)
+async def handle_conversation(
+    message: Message, client: AIClient, repository: ConversationRepository, owner_id: str
+) -> ChatResponse:
+    turn = await prepare_turn(message, repository, owner_id)
     reply = await client.chat(turn.history, model=message.model)
     return await save_turn(turn, reply, repository)
