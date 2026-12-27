@@ -12,9 +12,8 @@
 - [ ] **Resource controls.** Set per-user quotas and concurrent inference limits,
   bound queue time and return a documented retry response under load.
   Test concurrent requests across workers.
-- [ ] **Database migrations.** Introduce versioned upgrades before changing the
-  schema. Test upgrades on a copy of an existing SQLite database, including
-  backup and restore. Preserve turn numbers and conversation IDs.
+- [ ] **Database migrations.** Test future schema upgrades on a Neon branch,
+  including backup and restore. Preserve turn numbers and conversation IDs.
 
 ## Model quality and retrieval
 
@@ -34,7 +33,4 @@
   error bodies never appear in logs or traces.
 - [ ] **Readiness and deployment.** Keep `/health` as a liveness check. Add a
   bounded readiness check for storage and model availability, and document TLS,
-  persistent volumes, worker limits and recovery procedures.
-- [ ] **SQLite contention.** Load-test simultaneous writes, distinguish temporary
-  lock timeouts from stale turns and document safe retries. Use measured load
-  to decide when to move to a server database.
+  connection limits, worker limits and recovery procedures.

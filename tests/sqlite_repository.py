@@ -12,11 +12,9 @@ class SQLiteConversationRepository:
     def __init__(self, path: Path, history_turn_limit: int) -> None:
         self.path = path
         self.history_turn_limit = history_turn_limit
-
-    def initialize(self) -> None:
         with closing(sqlite3.connect(self.path)) as connection, connection:
             connection.execute("""
-                CREATE TABLE IF NOT EXISTS conversation_turns (
+                CREATE TABLE conversation_turns (
                     conversation_id TEXT NOT NULL,
                     turn_number INTEGER NOT NULL,
                     user_message TEXT NOT NULL,

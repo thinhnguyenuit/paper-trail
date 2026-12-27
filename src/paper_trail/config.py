@@ -1,14 +1,15 @@
 from functools import lru_cache
-from pathlib import Path
 
 from pydantic import AnyHttpUrl, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
+    )
 
-    conversation_db_path: Path = Path("db.sqlite3")
+    database_url: SecretStr = Field(min_length=1)
     history_turn_limit: int = Field(default=20, gt=0)
     llm_timeout_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
     llm_max_retries: int = Field(default=0, ge=0)
