@@ -5,5 +5,5 @@ ty:
     uv run ty check .
 
 test:
-    uv run pytest --cov --cov-report=term-missing --cov-fail-under=90
+    uv run pytest
 

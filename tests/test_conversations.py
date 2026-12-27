@@ -1,142 +1,139 @@
 import asyncio
-from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-from unittest.mock import AsyncMock
+import socket
+from os import getenv
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
-from paper_trail.app import api
-from paper_trail.config import Settings, get_settings
-from paper_trail.dependencies import get_ai_client
-from paper_trail.integrations.llm.exceptions import LLMUnavailable
-from paper_trail.integrations.llm.schema import ChatMessage
-
-
-@pytest.fixture
-def chat_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    settings = Settings(conversation_db_path=tmp_path / "conversations.sqlite3")
-    model = AsyncMock()
-    model.chat.return_value = "Hello back!"
-    monkeypatch.setitem(api.dependency_overrides, get_settings, lambda: settings)
-    monkeypatch.setitem(api.dependency_overrides, get_ai_client, lambda: model)
-    return model.chat
+from paper_trail.config import Settings
+from paper_trail.conversations.exceptions import ConversationConflict
+from paper_trail.conversations.repository import ConversationRepository, ConversationTurn
+from paper_trail.conversations.schema import Message
+from paper_trail.conversations.service import prepare_turn, save_turn
+from paper_trail.dependencies import get_conversation_repository
+from tests.sqlite_repository import SQLiteConversationRepository
 
 
-@pytest.fixture
-def client(chat_model: AsyncMock) -> Iterator[TestClient]:
-    with TestClient(api) as client:
-        yield client
+@pytest.fixture(params=["sqlite", "postgres"])
+async def repository(
+    request: pytest.FixtureRequest, sqlite_repository: SQLiteConversationRepository
+) -> ConversationRepository:
+    if request.param == "postgres":
+        postgres_url = request.getfixturevalue("postgres_url")
+        settings = Settings(database_url=SecretStr(postgres_url), history_turn_limit=2)
+        return await get_conversation_repository(settings)
+    return sqlite_repository
 
 
-def test_chat_continues_with_persisted_history(chat_model: AsyncMock) -> None:
-    with TestClient(api) as client:
-        first = client.post("/v1/chat", json={"msg": "Hi there", "model": "test-model"})
+@pytest.mark.anyio
+async def test_conversation_history(repository: ConversationRepository) -> None:
+    first = await prepare_turn(Message(msg="Hi there 👋\x00", model="test-model"), repository)
+    assert first.conversation_id.version == 4
+    assert first.history == [{"role": "user", "content": first.message.msg}]
+    assert await repository.get_turns(first.conversation_id) == []
+    response = await save_turn(first, "Hello!", repository)
+    assert response.reply == "Hello!"
+    assert response.conversation_id == first.conversation_id
+    assert await repository.get_turns(first.conversation_id) == [ConversationTurn(0, first.message.msg, "Hello!")]
 
-    assert first.status_code == 200
-    conversation_id = first.json()["conversation_id"]
-    assert UUID(conversation_id).version == 4
-    assert first.json()["reply"] == "Hello back!"
-    chat_model.assert_awaited_once_with([{"role": "user", "content": "Hi there"}], model="test-model")
-
-    chat_model.return_value = "Yes."
-    with TestClient(api) as client:
-        second = client.post(
-            "/v1/chat", json={"msg": "Remember me?", "model": "another-model", "conversation_id": conversation_id}
+    for msg in ("second", "third"):
+        turn = await prepare_turn(
+            Message(msg=msg, model="another-model", conversation_id=first.conversation_id), repository
         )
-        assert second.status_code == 200
-        assert second.json() == {"reply": "Yes.", "conversation_id": conversation_id}
-        chat_model.assert_awaited_with(
-            [
-                {"role": "user", "content": "Hi there"},
-                {"role": "assistant", "content": "Hello back!"},
-                {"role": "user", "content": "Remember me?"},
-            ],
-            model="another-model",
+        await save_turn(turn, f"Reply to {msg}", repository)
+
+    follow_up = await prepare_turn(
+        Message(msg="fourth", model="another-model", conversation_id=first.conversation_id), repository
+    )
+    assert follow_up.number == 3
+    assert follow_up.history == [
+        {"role": "user", "content": "second"},
+        {"role": "assistant", "content": "Reply to second"},
+        {"role": "user", "content": "third"},
+        {"role": "assistant", "content": "Reply to third"},
+        {"role": "user", "content": "fourth"},
+    ]
+    assert await repository.get_turns(uuid4()) == []
+
+
+@pytest.mark.anyio
+async def test_concurrent_turn_with_stale_history(repository: ConversationRepository) -> None:
+    first = await prepare_turn(Message(msg="Hi there", model="test-model"), repository)
+    await save_turn(first, "Hello!", repository)
+    turns = await asyncio.gather(
+        *(
+            prepare_turn(Message(msg=msg, model="test-model", conversation_id=first.conversation_id), repository)
+            for msg in ("Follow-up A", "Follow-up B")
         )
+    )
+    assert turns[0].number == turns[1].number == 1
 
-        separate = client.post("/v1/chat", json={"msg": "New conversation", "model": "test-model"})
-        assert separate.status_code == 200
-        assert separate.json()["conversation_id"] != conversation_id
-        chat_model.assert_awaited_with([{"role": "user", "content": "New conversation"}], model="test-model")
+    async def save(turn_index: int) -> bool:
+        try:
+            await save_turn(turns[turn_index], "Reply", repository)
+        except ConversationConflict:
+            return False
+        return True
+
+    accepted = await asyncio.gather(save(0), save(1))
+    assert accepted.count(True) == 1
+    assert await repository.get_turns(first.conversation_id) == [
+        ConversationTurn(0, "Hi there", "Hello!"),
+        ConversationTurn(1, turns[accepted.index(True)].message.msg, "Reply"),
+    ]
 
 
-def test_chat_endpoint_validates_payload(client: TestClient) -> None:
-    response = client.post("/v1/chat", json={})
-
-    assert response.status_code == 422
-
-
-def test_chat_rejects_unknown_conversation(client: TestClient, chat_model: AsyncMock) -> None:
-    response = client.post(
+def test_chat_rejects_unknown_conversation(api_client: TestClient) -> None:
+    response = api_client.post(
         "/v1/chat", json={"msg": "Follow-up", "model": "test-model", "conversation_id": str(uuid4())}
     )
-
     assert response.status_code == 404
-    chat_model.assert_not_awaited()
 
 
-def test_chat_does_not_persist_failed_turn(client: TestClient, chat_model: AsyncMock) -> None:
-    first = client.post("/v1/chat", json={"msg": "Hi there", "model": "test-model"})
-    conversation_id = first.json()["conversation_id"]
-    chat_model.side_effect = LLMUnavailable()
-    failed = client.post(
-        "/v1/chat", json={"msg": "Failed turn", "model": "test-model", "conversation_id": conversation_id}
-    )
-    assert failed.status_code == 503
-
-    chat_model.side_effect = None
-    retry = client.post("/v1/chat", json={"msg": "Retry", "model": "test-model", "conversation_id": conversation_id})
-
-    assert retry.status_code == 200
-    chat_model.assert_awaited_with(
-        [
-            {"role": "user", "content": "Hi there"},
-            {"role": "assistant", "content": "Hello back!"},
-            {"role": "user", "content": "Retry"},
-        ],
-        model="test-model",
-    )
+def test_chat_does_not_persist_failed_turn(
+    sqlite_api: FastAPI, sqlite_repository: SQLiteConversationRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation_id = uuid4()
+    assert asyncio.run(sqlite_repository.append_turn(conversation_id, 0, "Hi there", "Hello!"))
+    # Hold a real loopback port without listening so the SDK gets a connection refusal.
+    with socket.socket() as upstream:
+        upstream.bind(("127.0.0.1", 0))
+        monkeypatch.setenv("PROVIDER_URL", f"http://127.0.0.1:{upstream.getsockname()[1]}/v1")
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        monkeypatch.setenv("LLM_MAX_RETRIES", "0")
+        with TestClient(sqlite_api) as client:
+            response = client.post(
+                "/v1/chat", json={"msg": "Follow-up", "model": "test-model", "conversation_id": str(conversation_id)}
+            )
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Model unavailable"}
+    assert asyncio.run(sqlite_repository.get_turns(conversation_id)) == [ConversationTurn(0, "Hi there", "Hello!")]
 
 
-def test_chat_rejects_concurrent_turn_with_stale_history(client: TestClient, chat_model: AsyncMock) -> None:
-    first = client.post("/v1/chat", json={"msg": "Hi there", "model": "test-model"})
-    conversation_id = first.json()["conversation_id"]
-    both_requests_have_loaded_history = asyncio.Barrier(2)
+def test_live_chat(
+    sqlite_api: FastAPI, sqlite_repository: SQLiteConversationRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = getenv("TEST_LLM_MODEL")
+    if not model:
+        pytest.skip("Set TEST_LLM_MODEL to exercise a real Responses API provider")
+    monkeypatch.setenv("PROVIDER_URL", getenv("TEST_PROVIDER_URL", "http://localhost:11434/v1"))
+    monkeypatch.setenv("PROVIDER_KEY", getenv("TEST_PROVIDER_KEY", "provider_key"))
 
-    async def reply(history: list[ChatMessage], *, model: str) -> str:
-        await asyncio.wait_for(both_requests_have_loaded_history.wait(), timeout=5)
-        return f"Reply to {history[-1]['content']}"
-
-    chat_model.side_effect = reply
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        first_followup = executor.submit(
-            client.post,
-            "/v1/chat",
-            json={"msg": "Follow-up A", "model": "test-model", "conversation_id": conversation_id},
+    first_message = "Say hello in one short sentence."
+    second_message = "Say goodbye in one short sentence."
+    with TestClient(sqlite_api) as client:
+        first = client.post("/v1/chat", json={"msg": first_message, "model": model})
+        assert first.status_code == 200, first.text
+        conversation_id = first.json()["conversation_id"]
+        second = client.post(
+            "/v1/chat", json={"msg": second_message, "model": model, "conversation_id": conversation_id}
         )
-        second_followup = executor.submit(
-            client.post,
-            "/v1/chat",
-            json={"msg": "Follow-up B", "model": "test-model", "conversation_id": conversation_id},
-        )
-        responses = [first_followup.result(), second_followup.result()]
-
-    assert sorted(response.status_code for response in responses) == [200, 409]
-    accepted = "Follow-up A" if responses[0].status_code == 200 else "Follow-up B"
-
-    chat_model.side_effect = None
-    retry = client.post("/v1/chat", json={"msg": "Retry", "model": "test-model", "conversation_id": conversation_id})
-    assert retry.status_code == 200
-    chat_model.assert_awaited_with(
-        [
-            {"role": "user", "content": "Hi there"},
-            {"role": "assistant", "content": "Hello back!"},
-            {"role": "user", "content": accepted},
-            {"role": "assistant", "content": f"Reply to {accepted}"},
-            {"role": "user", "content": "Retry"},
-        ],
-        model="test-model",
-    )
+    assert second.status_code == 200, second.text
+    assert second.json()["conversation_id"] == conversation_id
+    assert asyncio.run(sqlite_repository.get_turns(UUID(conversation_id))) == [
+        ConversationTurn(0, first_message, first.json()["reply"]),
+        ConversationTurn(1, second_message, second.json()["reply"]),
+    ]

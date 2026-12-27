@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 
 from openai import APIConnectionError, APIError, APITimeoutError, AsyncOpenAI, InternalServerError, RateLimitError
-from openai.types.responses import ResponseInputParam
+from openai.types.responses import Response, ResponseInputParam
 
 from paper_trail.integrations.llm.exceptions import LLMInvalidResponse, LLMTimeout, LLMUnavailable
 from paper_trail.integrations.llm.schema import ChatMessage
@@ -22,9 +22,13 @@ class OpenAIClient:
         except APIError as exc:
             raise LLMInvalidResponse from exc
 
-        if response.status != "completed":
-            raise LLMInvalidResponse
-        reply = response.output_text
-        if not reply.strip():
-            raise LLMInvalidResponse
-        return reply
+        return get_completed_reply(response)
+
+
+def get_completed_reply(response: Response) -> str:
+    if response.status != "completed":
+        raise LLMInvalidResponse
+    reply = response.output_text
+    if not reply.strip():
+        raise LLMInvalidResponse
+    return reply

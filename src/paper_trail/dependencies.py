@@ -5,8 +5,8 @@ from fastapi import Depends
 from openai import AsyncOpenAI
 
 from paper_trail.config import Settings, get_settings
+from paper_trail.conversations.postgres_repository import PostgresConversationRepository
 from paper_trail.conversations.repository import ConversationRepository
-from paper_trail.conversations.sqlite_repository import SQLiteConversationRepository
 from paper_trail.integrations.llm.client import AIClient
 from paper_trail.integrations.llm.openai import OpenAIClient
 
@@ -23,10 +23,8 @@ async def get_ai_client(settings: SettingsDep) -> AsyncIterator[AIClient]:
         yield OpenAIClient(client)
 
 
-def get_conversation_repository(settings: SettingsDep) -> ConversationRepository:
-    repository = SQLiteConversationRepository(settings.conversation_db_path, settings.history_turn_limit)
-    repository.initialize()
-    return repository
+async def get_conversation_repository(settings: SettingsDep) -> ConversationRepository:
+    return PostgresConversationRepository(settings.database_url.get_secret_value(), settings.history_turn_limit)
 
 
 AIClientDep = Annotated[AIClient, Depends(get_ai_client, scope="lifespan")]

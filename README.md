@@ -2,22 +2,34 @@
 
 FastAPI chat service for a financial document assistant. It sends messages to a
 configurable OpenAI-compatible endpoint and stores completed conversation turns in
-SQLite. Document retrieval is planned.
+Neon Postgres. Document retrieval is planned.
 
 **Use locally with synthetic data.** The API has no authentication or ownership checks.
-Anyone with a conversation ID can continue it. Messages and replies remain in the
-SQLite file until you remove them. Changing `PROVIDER_URL` sends conversation content
+Anyone with a conversation ID can continue it. Messages and replies remain in
+Postgres until you remove them. Changing `PROVIDER_URL` sends conversation content
 to the configured endpoint.
 
 ## Run locally
 
-Install [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com/).
+Install [uv](https://docs.astral.sh/uv/), [Ollama](https://ollama.com/), and `psql`.
 Use Python 3.15 or newer. From the repository root:
 
 ```sh
 uv sync --locked
 cp -n .env.example .env
 ```
+
+From the Neon Console's **Connect** dialog, set `DATABASE_URL` in `.env` to the
+pooled connection string. Apply the initial schema once per database using the
+direct (unpooled) connection string for the same branch and database. With that
+URL available as `DATABASE_URL_UNPOOLED` in your shell, run:
+
+```sh
+psql "$DATABASE_URL_UNPOOLED" -v ON_ERROR_STOP=1 -f migrations/001_conversation_turns.sql
+```
+
+The app starts with empty conversation history on a fresh database. Existing
+SQLite files are untouched, and their conversation IDs are not available in Postgres.
 
 Start Ollama (`ollama serve` if it isn't running). Use `ollama list` to choose an
 installed chat model or `ollama pull <model>` to download one. Use its exact name
@@ -67,8 +79,8 @@ the model name in each request.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `CONVERSATION_DB_PATH` | `db.sqlite3` | File relative to the working directory, or an absolute path. The parent directory must exist. |
-| `HISTORY_TURN_LIMIT` | `20` | Most recent completed turns sent as context. Older turns remain on disk. |
+| `DATABASE_URL` | Required | Pooled Neon Postgres connection string. Keep credentials out of Git. |
+| `HISTORY_TURN_LIMIT` | `20` | Most recent completed turns sent as context. Older turns remain in Postgres. |
 | `LLM_TIMEOUT_SECONDS` | `60` | SDK network timeout per attempt. |
 | `LLM_MAX_RETRIES` | `0` | Additional SDK attempts for transient failures. |
 | `PROVIDER_URL` | `http://localhost:11434/v1` | Trusted OpenAI-compatible API base URL. |
@@ -76,12 +88,24 @@ the model name in each request.
 
 ## Development
 
+Unit tests use temporary SQLite files and run without a Postgres or model server.
+
 ```sh
 uv run ruff check .
 uv run ruff format --check .
 uv run ty check .
+uv run pytest
+```
+
+To include the Postgres integration checks used by CI, set `TEST_DATABASE_URL`
+to a direct connection string for a development Postgres database. The test role
+must be able to create schemas.
+
+```sh
 uv run pytest --cov
 ```
 
-Tests use temporary databases and mocked model calls. See [TASKS.md](TASKS.md)
-for feature work and deployment prerequisites.
+Set `TEST_LLM_MODEL` to an installed Ollama model to also run the live chat
+test. For another Responses API provider, set `TEST_PROVIDER_URL` and
+`TEST_PROVIDER_KEY`. The live test sends synthetic messages and uses a temporary
+SQLite file. See [TASKS.md](TASKS.md) for feature work and deployment prerequisites.
