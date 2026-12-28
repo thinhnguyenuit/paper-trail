@@ -12,6 +12,7 @@ from psycopg.conninfo import make_conninfo
 from paper_trail.app import api
 from paper_trail.config import get_settings
 from paper_trail.conversations.repository import ConversationRepository
+from paper_trail.db.migrations import upgrade_database
 from paper_trail.dependencies import get_conversation_repository
 from tests.sqlite_repository import SQLiteConversationRepository
 
@@ -37,9 +38,7 @@ def postgres_url() -> Iterator[str]:
         connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         try:
             test_url = make_conninfo(database_url, options=f"-c search_path={schema}")
-            migration = Path(__file__).resolve().parents[1] / "migrations" / "001_conversation_turns.sql"
-            with connect(test_url) as test_connection:
-                test_connection.execute(migration.read_bytes())
+            upgrade_database(test_url)
             yield test_url
         finally:
             connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
