@@ -29,8 +29,14 @@ conversation_turns_table = sa.Table(
     sa.Column("turn_number", sa.BigInteger(), nullable=False),
     sa.Column("user_message", sa.LargeBinary(), nullable=False),
     sa.Column("assistant_reply", sa.LargeBinary(), nullable=False),
+    sa.Column("owner_id", sa.Text(), nullable=True),
     sa.CheckConstraint("turn_number >= 0", name="conversation_turns_turn_number_check"),
+    sa.CheckConstraint(
+        "owner_id IS NULL OR length(trim(owner_id)) > 0",
+        name="ck_conversation_turns_owner_id_non_blank",
+    ),
     sa.PrimaryKeyConstraint("conversation_id", "turn_number"),
+    sa.Index("ix_conversation_turns_owner_conversation", "owner_id", "conversation_id"),
 )
 
 
@@ -42,6 +48,7 @@ class ConversationTurnRecord:
     turn_number: int
     user_message: bytes
     assistant_reply: bytes
+    owner_id: str | None = None
 
 
 def _optional_str(value: object) -> str | None:
@@ -137,33 +144,62 @@ def get_current_revision(database_url: str) -> str | None:
         engine.dispose()
 
 
+def _has_owner_id_column(connection: sa.Connection) -> bool:
+    columns = {column["name"] for column in sa.inspect(connection).get_columns("conversation_turns")}
+    return "owner_id" in columns
+
+
 def snapshot_conversation_turns(database_url: str) -> list[ConversationTurnRecord]:
     """Capture all conversation_turns rows ordered by (conversation_id, turn_number)."""
     engine = create_engine(normalize_alembic_url(database_url), poolclass=NullPool)
     try:
         with engine.connect() as connection:
-            statement = sa.select(
-                conversation_turns_table.c.conversation_id,
-                conversation_turns_table.c.turn_number,
-                conversation_turns_table.c.user_message,
-                conversation_turns_table.c.assistant_reply,
-            ).order_by(
-                conversation_turns_table.c.conversation_id,
-                conversation_turns_table.c.turn_number,
-            )
-            rows = connection.execute(statement).all()
+            if _has_owner_id_column(connection):
+                rows_with_owner = connection.execute(
+                    sa.select(
+                        conversation_turns_table.c.conversation_id,
+                        conversation_turns_table.c.turn_number,
+                        conversation_turns_table.c.user_message,
+                        conversation_turns_table.c.assistant_reply,
+                        conversation_turns_table.c.owner_id,
+                    ).order_by(
+                        conversation_turns_table.c.conversation_id,
+                        conversation_turns_table.c.turn_number,
+                    )
+                ).all()
+                return [
+                    ConversationTurnRecord(
+                        conversation_id=conversation_id,
+                        turn_number=turn_number,
+                        user_message=bytes(user_message),
+                        assistant_reply=bytes(assistant_reply),
+                        owner_id=owner_id,
+                    )
+                    for conversation_id, turn_number, user_message, assistant_reply, owner_id in rows_with_owner
+                ]
+
+            rows_legacy = connection.execute(
+                sa.select(
+                    conversation_turns_table.c.conversation_id,
+                    conversation_turns_table.c.turn_number,
+                    conversation_turns_table.c.user_message,
+                    conversation_turns_table.c.assistant_reply,
+                ).order_by(
+                    conversation_turns_table.c.conversation_id,
+                    conversation_turns_table.c.turn_number,
+                )
+            ).all()
+            return [
+                ConversationTurnRecord(
+                    conversation_id=conversation_id,
+                    turn_number=turn_number,
+                    user_message=bytes(user_message),
+                    assistant_reply=bytes(assistant_reply),
+                )
+                for conversation_id, turn_number, user_message, assistant_reply in rows_legacy
+            ]
     finally:
         engine.dispose()
-
-    return [
-        ConversationTurnRecord(
-            conversation_id=conversation_id,
-            turn_number=turn_number,
-            user_message=bytes(user_message),
-            assistant_reply=bytes(assistant_reply),
-        )
-        for conversation_id, turn_number, user_message, assistant_reply in rows
-    ]
 
 
 def restore_conversation_turns(database_url: str, records: Sequence[ConversationTurnRecord]) -> int:
@@ -174,18 +210,18 @@ def restore_conversation_turns(database_url: str, records: Sequence[Conversation
     engine = create_engine(normalize_alembic_url(database_url), poolclass=NullPool)
     try:
         with engine.begin() as connection:
-            connection.execute(
-                conversation_turns_table.insert(),
-                [
-                    {
-                        "conversation_id": record.conversation_id,
-                        "turn_number": record.turn_number,
-                        "user_message": record.user_message,
-                        "assistant_reply": record.assistant_reply,
-                    }
-                    for record in records
-                ],
-            )
+            has_owner_id = _has_owner_id_column(connection)
+            payload = [
+                {
+                    "conversation_id": record.conversation_id,
+                    "turn_number": record.turn_number,
+                    "user_message": record.user_message,
+                    "assistant_reply": record.assistant_reply,
+                    **({"owner_id": record.owner_id} if has_owner_id else {}),
+                }
+                for record in records
+            ]
+            connection.execute(conversation_turns_table.insert(), payload)
     finally:
         engine.dispose()
     return len(records)

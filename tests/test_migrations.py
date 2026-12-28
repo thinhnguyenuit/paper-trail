@@ -145,27 +145,54 @@ def test_sqlite_upgrade_downgrade_reupgrade_and_stamp(tmp_path: Path) -> None:
     assert not _table_exists(db_url, "conversation_turns")
 
     upgrade_database(db_url)
-    assert get_current_revision(db_url) == "001"
+    assert get_current_revision(db_url) == "002"
     assert _table_exists(db_url, "conversation_turns")
 
     # Running upgrade again on an already-upgraded database is a safe no-op.
     upgrade_database(db_url)
-    assert get_current_revision(db_url) == "001"
+    assert get_current_revision(db_url) == "002"
 
     downgrade_database(db_url)
     assert get_current_revision(db_url) is None
     assert not _table_exists(db_url, "conversation_turns")
 
     upgrade_database(db_url)
-    assert get_current_revision(db_url) == "001"
+    assert get_current_revision(db_url) == "002"
     assert _table_exists(db_url, "conversation_turns")
 
     stamp_database(db_url, "base")
     assert get_current_revision(db_url) is None
     assert _table_exists(db_url, "conversation_turns")
 
-    stamp_database(db_url, "001")
+    stamp_database(db_url, "002")
+    assert get_current_revision(db_url) == "002"
+
+
+def test_sqlite_migration_001_002_roundtrip_preserves_turns(tmp_path: Path) -> None:
+    db_url = _sqlite_url(tmp_path / "migration_002_roundtrip.sqlite3")
+    upgrade_database(db_url, "001")
     assert get_current_revision(db_url) == "001"
+
+    first_id = uuid4()
+    second_id = uuid4()
+    legacy_records = [
+        ConversationTurnRecord(first_id, 0, b"Legacy Q1", b"Legacy A1"),
+        ConversationTurnRecord(first_id, 1, b"Legacy Q2", b"Legacy A2"),
+        ConversationTurnRecord(second_id, 0, b"Other Q1", b"Other A1"),
+    ]
+    assert restore_conversation_turns(db_url, legacy_records) == 3
+
+    upgrade_database(db_url, "002")
+    assert get_current_revision(db_url) == "002"
+    verify_conversation_turns_snapshot(db_url, legacy_records)
+
+    downgrade_database(db_url, "001")
+    assert get_current_revision(db_url) == "001"
+    verify_conversation_turns_snapshot(db_url, legacy_records)
+
+    upgrade_database(db_url, "002")
+    assert get_current_revision(db_url) == "002"
+    verify_conversation_turns_snapshot(db_url, legacy_records)
 
 
 def test_sqlite_backup_and_restore_preserves_turns_and_bytes(tmp_path: Path) -> None:
@@ -182,18 +209,21 @@ def test_sqlite_backup_and_restore_preserves_turns_and_bytes(tmp_path: Path) -> 
             turn_number=0,
             user_message="Revenue in Q4 📊\x00".encode(),
             assistant_reply=b"Q4 revenue was $4.2M.\x00",
+            owner_id="user-a",
         ),
         ConversationTurnRecord(
             conversation_id=first_id,
             turn_number=1,
             user_message=b"Compare with Q3",
             assistant_reply=b"Up 12% QoQ.",
+            owner_id="user-a",
         ),
         ConversationTurnRecord(
             conversation_id=second_id,
             turn_number=0,
             user_message="Unicode check: café 日本語".encode(),
             assistant_reply="Confirmed: café 日本語".encode(),
+            owner_id=None,
         ),
     ]
 
@@ -222,6 +252,7 @@ def test_offline_sql_generation(tmp_path: Path) -> None:
     db_url = _sqlite_url(tmp_path / "offline.sqlite3")
     config = build_alembic_config(db_url)
     command.upgrade(config, "head", sql=True)
+    command.downgrade(config, "002:001", sql=True)
 
 
 def test_postgres_upgrade_downgrade_and_reupgrade(isolated_postgres_schema: tuple[str, str]) -> None:
@@ -232,16 +263,23 @@ def test_postgres_upgrade_downgrade_and_reupgrade(isolated_postgres_schema: tupl
     assert not _table_exists(schema_url, "alembic_version", schema=schema)
 
     upgrade_database(schema_url)
-    assert get_current_revision(schema_url) == "001"
+    assert get_current_revision(schema_url) == "002"
     assert _table_exists(schema_url, "conversation_turns", schema=schema)
     assert _table_exists(schema_url, "alembic_version", schema=schema)
+
+    downgrade_database(schema_url, "001")
+    assert get_current_revision(schema_url) == "001"
+    assert _table_exists(schema_url, "conversation_turns", schema=schema)
+
+    upgrade_database(schema_url, "002")
+    assert get_current_revision(schema_url) == "002"
 
     downgrade_database(schema_url)
     assert get_current_revision(schema_url) is None
     assert not _table_exists(schema_url, "conversation_turns", schema=schema)
 
     upgrade_database(schema_url)
-    assert get_current_revision(schema_url) == "001"
+    assert get_current_revision(schema_url) == "002"
     assert _table_exists(schema_url, "conversation_turns", schema=schema)
 
 
@@ -254,29 +292,38 @@ def test_postgres_upgrade_preexisting_sql_database_preserves_turns(
     with connect(schema_url) as connection:
         connection.execute(SQL_INITIAL_MIGRATION.read_bytes())
 
-    repository = PostgresConversationRepository(schema_url, history_turn_limit=10)
     first_id = uuid4()
     second_id = uuid4()
-    assert asyncio.run(repository.append_turn(first_id, 0, "Hi 👋\x00", "Hello!\x00"))
-    assert asyncio.run(repository.append_turn(first_id, 1, "Follow-up", "Second reply"))
-    assert asyncio.run(repository.append_turn(second_id, 0, "10-K filing", "Summary ready"))
+    legacy_records = [
+        ConversationTurnRecord(first_id, 0, "Hi 👋\x00".encode(), b"Hello!\x00"),
+        ConversationTurnRecord(first_id, 1, b"Follow-up", b"Second reply"),
+        ConversationTurnRecord(second_id, 0, b"10-K filing", b"Summary ready"),
+    ]
+    assert restore_conversation_turns(schema_url, legacy_records) == 3
 
     before_snapshot = snapshot_conversation_turns(schema_url)
     assert get_current_revision(schema_url) is None
 
-    # Upgrading an already-initialized database succeeds idempotently and preserves all data.
+    # Upgrading an already-initialized database succeeds idempotently and preserves all data with NULL owner_id.
     upgrade_database(schema_url)
-    assert get_current_revision(schema_url) == "001"
+    assert get_current_revision(schema_url) == "002"
     assert _table_exists(schema_url, "alembic_version", schema=schema)
     verify_conversation_turns_snapshot(schema_url, before_snapshot)
 
-    assert asyncio.run(repository.get_turns(first_id)) == [
-        ConversationTurn(0, "Hi 👋\x00", "Hello!\x00"),
-        ConversationTurn(1, "Follow-up", "Second reply"),
-    ]
-    assert asyncio.run(repository.get_turns(second_id)) == [
-        ConversationTurn(0, "10-K filing", "Summary ready"),
-    ]
+    # Pre-existing unowned rows are isolated from authenticated users.
+    repository = PostgresConversationRepository(schema_url, history_turn_limit=10)
+    assert asyncio.run(repository.get_turns(first_id, "user-a")) == []
+    assert asyncio.run(repository.get_turns(second_id, "user-a")) == []
+    assert not asyncio.run(repository.append_turn(first_id, "user-a", 2, "Attempted hijack", "Denied"))
+
+    # Downgrading back to 001 and re-upgrading to 002 preserves conversation_id and turn_number.
+    downgrade_database(schema_url, "001")
+    assert get_current_revision(schema_url) == "001"
+    verify_conversation_turns_snapshot(schema_url, before_snapshot)
+
+    upgrade_database(schema_url, "002")
+    assert get_current_revision(schema_url) == "002"
+    verify_conversation_turns_snapshot(schema_url, before_snapshot)
 
 
 def test_postgres_stamp_existing_sql_database(isolated_postgres_schema: tuple[str, str]) -> None:
@@ -285,16 +332,18 @@ def test_postgres_stamp_existing_sql_database(isolated_postgres_schema: tuple[st
     with connect(schema_url) as connection:
         connection.execute(SQL_INITIAL_MIGRATION.read_bytes())
 
-    repository = PostgresConversationRepository(schema_url, history_turn_limit=10)
     conversation_id = uuid4()
-    assert asyncio.run(repository.append_turn(conversation_id, 0, "Existing turn", "Existing reply"))
+    legacy = [ConversationTurnRecord(conversation_id, 0, b"Existing turn", b"Existing reply")]
+    assert restore_conversation_turns(schema_url, legacy) == 1
 
     stamp_database(schema_url, "001")
     assert get_current_revision(schema_url) == "001"
     assert _table_exists(schema_url, "alembic_version", schema=schema)
-    assert asyncio.run(repository.get_turns(conversation_id)) == [
-        ConversationTurn(0, "Existing turn", "Existing reply"),
-    ]
+    verify_conversation_turns_snapshot(schema_url, legacy)
+
+    upgrade_database(schema_url, "head")
+    assert get_current_revision(schema_url) == "002"
+    verify_conversation_turns_snapshot(schema_url, legacy)
 
 
 def test_postgres_backup_and_restore_simulation(isolated_postgres_schema: tuple[str, str]) -> None:
@@ -304,9 +353,9 @@ def test_postgres_backup_and_restore_simulation(isolated_postgres_schema: tuple[
     repository = PostgresConversationRepository(schema_url, history_turn_limit=10)
     first_id = uuid4()
     second_id = uuid4()
-    assert asyncio.run(repository.append_turn(first_id, 0, "Q1 revenue\x00💰", "Revenue: $1.2B\x00"))
-    assert asyncio.run(repository.append_turn(first_id, 1, "Operating margin?", "24.5%"))
-    assert asyncio.run(repository.append_turn(second_id, 0, "Debt maturity", "2029 senior notes"))
+    assert asyncio.run(repository.append_turn(first_id, "user-a", 0, "Q1 revenue\x00💰", "Revenue: $1.2B\x00"))
+    assert asyncio.run(repository.append_turn(first_id, "user-a", 1, "Operating margin?", "24.5%"))
+    assert asyncio.run(repository.append_turn(second_id, "user-b", 0, "Debt maturity", "2029 senior notes"))
 
     backup = snapshot_conversation_turns(schema_url)
     assert len(backup) == 3
@@ -321,10 +370,10 @@ def test_postgres_backup_and_restore_simulation(isolated_postgres_schema: tuple[
     assert restore_conversation_turns(schema_url, backup) == 3
     verify_conversation_turns_snapshot(schema_url, backup)
 
-    assert asyncio.run(repository.get_turns(first_id)) == [
+    assert asyncio.run(repository.get_turns(first_id, "user-a")) == [
         ConversationTurn(0, "Q1 revenue\x00💰", "Revenue: $1.2B\x00"),
         ConversationTurn(1, "Operating margin?", "24.5%"),
     ]
-    assert asyncio.run(repository.get_turns(second_id)) == [
+    assert asyncio.run(repository.get_turns(second_id, "user-b")) == [
         ConversationTurn(0, "Debt maturity", "2029 senior notes"),
     ]
