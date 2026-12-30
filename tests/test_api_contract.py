@@ -30,5 +30,9 @@ def test_openapi_contract() -> None:
     paths = api.openapi()["paths"]
     chat = paths["/v1/chat"]["post"]["responses"]
     assert {"200", "401", "404", "409", "413", "422", "502", "503", "504"} <= chat.keys()
+    delete_conversation = paths["/v1/conversations/{conversation_id}"]["delete"]["responses"]
+    assert {"200", "401", "404", "422"} <= delete_conversation.keys()
+    delete_owner = paths["/v1/conversations"]["delete"]["responses"]
+    assert {"200", "401"} <= delete_owner.keys()
     health = paths["/health"]["get"]["responses"]["200"]
     assert health["content"]["application/json"]["schema"]

@@ -1,8 +1,9 @@
+import json
 from functools import lru_cache
-from typing import Self
+from typing import Annotated, Self
 
-from pydantic import AnyHttpUrl, Field, SecretStr, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 ASYMMETRIC_JWT_ALGORITHMS: frozenset[str] = frozenset(
     {"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"}
@@ -10,6 +11,15 @@ ASYMMETRIC_JWT_ALGORITHMS: frozenset[str] = frozenset(
 SYMMETRIC_JWT_ALGORITHMS: frozenset[str] = frozenset({"HS256", "HS384", "HS512"})
 DEFAULT_JWKS_ALGORITHMS: tuple[str, ...] = ("RS256", "ES256")
 DEFAULT_SECRET_ALGORITHMS: tuple[str, ...] = ("HS256",)
+DEFAULT_APPROVED_PROVIDER_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1")
+LOOPBACK_PROVIDER_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _normalize_provider_host(raw: str) -> str:
+    host = raw.strip().lower()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1].strip()
+    return host
 
 
 class Settings(BaseSettings):
@@ -24,12 +34,56 @@ class Settings(BaseSettings):
 
     provider_url: AnyHttpUrl = AnyHttpUrl("http://localhost:11434/v1")
     provider_key: SecretStr = SecretStr("provider_key")
+    approved_provider_hosts: Annotated[tuple[str, ...], NoDecode] = DEFAULT_APPROVED_PROVIDER_HOSTS
+    require_https_for_remote_providers: bool = True
+    message_retention_days: int = Field(default=30, gt=0, le=3650)
 
     auth_jwks_url: AnyHttpUrl | None = None
     auth_jwt_secret: SecretStr | None = None
     auth_issuer: str | None = Field(default=None, min_length=1, pattern=r"\S")
     auth_audience: str | None = Field(default=None, min_length=1, pattern=r"\S")
     auth_algorithms: tuple[str, ...] | None = None
+
+    @field_validator("approved_provider_hosts", mode="before")
+    @classmethod
+    def parse_approved_provider_hosts(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("approved_provider_hosts must not be empty")
+        if stripped.startswith("["):
+            try:
+                return json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise ValueError("approved_provider_hosts must be a valid host list") from exc
+        return stripped.split(",")
+
+    @field_validator("approved_provider_hosts", mode="after")
+    @classmethod
+    def normalize_approved_provider_hosts(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        normalized: list[str] = []
+        for item in value:
+            host = _normalize_provider_host(item)
+            if not host:
+                raise ValueError("approved_provider_hosts must not contain empty entries")
+            normalized.append(host)
+        if not normalized:
+            raise ValueError("approved_provider_hosts must not be empty")
+        return tuple(dict.fromkeys(normalized))
+
+    @model_validator(mode="after")
+    def validate_provider_settings(self) -> Self:
+        host = _normalize_provider_host(self.provider_url.host or "")
+        if host not in self.approved_provider_hosts:
+            raise ValueError("provider_url host is not in approved_provider_hosts")
+        if (
+            self.require_https_for_remote_providers
+            and host not in LOOPBACK_PROVIDER_HOSTS
+            and self.provider_url.scheme != "https"
+        ):
+            raise ValueError("Remote provider_url must use https when require_https_for_remote_providers is enabled")
+        return self
 
     @model_validator(mode="after")
     def validate_auth_settings(self) -> Self:

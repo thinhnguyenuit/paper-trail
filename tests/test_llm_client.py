@@ -58,6 +58,9 @@ def test_settings_defaults_without_env_file(monkeypatch: pytest.MonkeyPatch) -> 
     assert "private-password" not in repr(settings)
     assert str(settings.provider_url) == "http://localhost:11434/v1"
     assert settings.provider_key.get_secret_value() == "provider_key"
+    assert settings.approved_provider_hosts == ("localhost", "127.0.0.1")
+    assert settings.require_https_for_remote_providers is True
+    assert settings.message_retention_days == 30
     assert settings.history_turn_limit == 20
     assert settings.llm_timeout_seconds == 60
     assert settings.llm_max_retries == 0
