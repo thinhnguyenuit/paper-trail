@@ -17,7 +17,8 @@ from paper_trail.app import api
 from paper_trail.config import Settings, get_settings
 from paper_trail.conversations.repository import ConversationRepository
 from paper_trail.db.migrations import upgrade_database
-from paper_trail.dependencies import get_conversation_repository
+from paper_trail.dependencies import SettingsDep, get_conversation_repository, get_resource_limiter
+from paper_trail.limits.controller import InMemoryResourceLimiter, ResourceLimiter
 from tests.sqlite_repository import SQLiteConversationRepository
 
 TEST_JWT_SECRET = "paper-trail-test-jwt-secret-key-32-bytes"
@@ -95,6 +96,15 @@ def sqlite_api(sqlite_repository: SQLiteConversationRepository, monkeypatch: pyt
     def get_sqlite_repository() -> ConversationRepository:
         return sqlite_repository
 
+    def get_in_memory_resource_limiter(settings: SettingsDep) -> ResourceLimiter:
+        return InMemoryResourceLimiter(
+            user_quota_requests=settings.user_quota_requests,
+            user_quota_window_seconds=settings.user_quota_window_seconds,
+            max_concurrent_inferences=settings.max_concurrent_inferences,
+            inference_queue_timeout_seconds=settings.inference_queue_timeout_seconds,
+            retry_after_seconds=settings.retry_after_seconds,
+        )
+
     monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
     monkeypatch.setenv("AUTH_JWT_SECRET", TEST_JWT_SECRET)
     monkeypatch.delenv("AUTH_JWKS_URL", raising=False)
@@ -102,6 +112,7 @@ def sqlite_api(sqlite_repository: SQLiteConversationRepository, monkeypatch: pyt
     monkeypatch.delenv("AUTH_AUDIENCE", raising=False)
     monkeypatch.delenv("AUTH_ALGORITHMS", raising=False)
     monkeypatch.setitem(api.dependency_overrides, get_conversation_repository, get_sqlite_repository)
+    monkeypatch.setitem(api.dependency_overrides, get_resource_limiter, get_in_memory_resource_limiter)
     get_settings.cache_clear()
     try:
         yield api

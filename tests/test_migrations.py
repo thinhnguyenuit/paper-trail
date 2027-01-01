@@ -143,29 +143,37 @@ def test_sqlite_upgrade_downgrade_reupgrade_and_stamp(tmp_path: Path) -> None:
 
     assert get_current_revision(db_url) is None
     assert not _table_exists(db_url, "conversation_turns")
+    assert not _table_exists(db_url, "user_quota_windows")
+    assert not _table_exists(db_url, "inference_leases")
 
     upgrade_database(db_url)
-    assert get_current_revision(db_url) == "003"
+    assert get_current_revision(db_url) == "004"
     assert _table_exists(db_url, "conversation_turns")
+    assert _table_exists(db_url, "user_quota_windows")
+    assert _table_exists(db_url, "inference_leases")
 
     # Running upgrade again on an already-upgraded database is a safe no-op.
     upgrade_database(db_url)
-    assert get_current_revision(db_url) == "003"
+    assert get_current_revision(db_url) == "004"
 
     downgrade_database(db_url)
     assert get_current_revision(db_url) is None
     assert not _table_exists(db_url, "conversation_turns")
+    assert not _table_exists(db_url, "user_quota_windows")
+    assert not _table_exists(db_url, "inference_leases")
 
     upgrade_database(db_url)
-    assert get_current_revision(db_url) == "003"
+    assert get_current_revision(db_url) == "004"
     assert _table_exists(db_url, "conversation_turns")
+    assert _table_exists(db_url, "user_quota_windows")
+    assert _table_exists(db_url, "inference_leases")
 
     stamp_database(db_url, "base")
     assert get_current_revision(db_url) is None
     assert _table_exists(db_url, "conversation_turns")
 
-    stamp_database(db_url, "003")
-    assert get_current_revision(db_url) == "003"
+    stamp_database(db_url, "004")
+    assert get_current_revision(db_url) == "004"
 
 
 def test_sqlite_migration_001_002_roundtrip_preserves_turns(tmp_path: Path) -> None:
@@ -219,6 +227,41 @@ def test_sqlite_migration_002_003_roundtrip_preserves_turns(tmp_path: Path) -> N
 
     upgrade_database(db_url, "003")
     assert get_current_revision(db_url) == "003"
+    verify_conversation_turns_snapshot(db_url, records)
+
+
+def test_sqlite_migration_003_004_roundtrip_preserves_turns(tmp_path: Path) -> None:
+    db_url = _sqlite_url(tmp_path / "migration_004_roundtrip.sqlite3")
+    upgrade_database(db_url, "003")
+    assert get_current_revision(db_url) == "003"
+    assert not _table_exists(db_url, "user_quota_windows")
+    assert not _table_exists(db_url, "inference_leases")
+
+    first_id = uuid4()
+    second_id = uuid4()
+    records = [
+        ConversationTurnRecord(first_id, 0, b"Owned Q1", b"Owned A1", owner_id="user-a"),
+        ConversationTurnRecord(first_id, 1, b"Owned Q2", b"Owned A2", owner_id="user-a"),
+        ConversationTurnRecord(second_id, 0, b"Legacy Q1", b"Legacy A1", owner_id=None),
+    ]
+    assert restore_conversation_turns(db_url, records) == 3
+
+    upgrade_database(db_url, "004")
+    assert get_current_revision(db_url) == "004"
+    assert _table_exists(db_url, "user_quota_windows")
+    assert _table_exists(db_url, "inference_leases")
+    verify_conversation_turns_snapshot(db_url, records)
+
+    downgrade_database(db_url, "003")
+    assert get_current_revision(db_url) == "003"
+    assert not _table_exists(db_url, "user_quota_windows")
+    assert not _table_exists(db_url, "inference_leases")
+    verify_conversation_turns_snapshot(db_url, records)
+
+    upgrade_database(db_url, "004")
+    assert get_current_revision(db_url) == "004"
+    assert _table_exists(db_url, "user_quota_windows")
+    assert _table_exists(db_url, "inference_leases")
     verify_conversation_turns_snapshot(db_url, records)
 
 
@@ -279,6 +322,7 @@ def test_offline_sql_generation(tmp_path: Path) -> None:
     db_url = _sqlite_url(tmp_path / "offline.sqlite3")
     config = build_alembic_config(db_url)
     command.upgrade(config, "head", sql=True)
+    command.downgrade(config, "004:003", sql=True)
     command.downgrade(config, "003:002", sql=True)
     command.downgrade(config, "002:001", sql=True)
 
@@ -288,12 +332,22 @@ def test_postgres_upgrade_downgrade_and_reupgrade(isolated_postgres_schema: tupl
 
     assert get_current_revision(schema_url) is None
     assert not _table_exists(schema_url, "conversation_turns", schema=schema)
+    assert not _table_exists(schema_url, "user_quota_windows", schema=schema)
+    assert not _table_exists(schema_url, "inference_leases", schema=schema)
     assert not _table_exists(schema_url, "alembic_version", schema=schema)
 
     upgrade_database(schema_url)
+    assert get_current_revision(schema_url) == "004"
+    assert _table_exists(schema_url, "conversation_turns", schema=schema)
+    assert _table_exists(schema_url, "user_quota_windows", schema=schema)
+    assert _table_exists(schema_url, "inference_leases", schema=schema)
+    assert _table_exists(schema_url, "alembic_version", schema=schema)
+
+    downgrade_database(schema_url, "003")
     assert get_current_revision(schema_url) == "003"
     assert _table_exists(schema_url, "conversation_turns", schema=schema)
-    assert _table_exists(schema_url, "alembic_version", schema=schema)
+    assert not _table_exists(schema_url, "user_quota_windows", schema=schema)
+    assert not _table_exists(schema_url, "inference_leases", schema=schema)
 
     downgrade_database(schema_url, "002")
     assert get_current_revision(schema_url) == "002"
@@ -306,16 +360,22 @@ def test_postgres_upgrade_downgrade_and_reupgrade(isolated_postgres_schema: tupl
     assert get_current_revision(schema_url) == "001"
     assert _table_exists(schema_url, "conversation_turns", schema=schema)
 
-    upgrade_database(schema_url, "003")
-    assert get_current_revision(schema_url) == "003"
+    upgrade_database(schema_url, "004")
+    assert get_current_revision(schema_url) == "004"
+    assert _table_exists(schema_url, "user_quota_windows", schema=schema)
+    assert _table_exists(schema_url, "inference_leases", schema=schema)
 
     downgrade_database(schema_url)
     assert get_current_revision(schema_url) is None
     assert not _table_exists(schema_url, "conversation_turns", schema=schema)
+    assert not _table_exists(schema_url, "user_quota_windows", schema=schema)
+    assert not _table_exists(schema_url, "inference_leases", schema=schema)
 
     upgrade_database(schema_url)
-    assert get_current_revision(schema_url) == "003"
+    assert get_current_revision(schema_url) == "004"
     assert _table_exists(schema_url, "conversation_turns", schema=schema)
+    assert _table_exists(schema_url, "user_quota_windows", schema=schema)
+    assert _table_exists(schema_url, "inference_leases", schema=schema)
 
 
 def test_postgres_upgrade_preexisting_sql_database_preserves_turns(
@@ -341,7 +401,7 @@ def test_postgres_upgrade_preexisting_sql_database_preserves_turns(
 
     # Upgrading an already-initialized database succeeds idempotently and preserves all data with NULL owner_id.
     upgrade_database(schema_url)
-    assert get_current_revision(schema_url) == "003"
+    assert get_current_revision(schema_url) == "004"
     assert _table_exists(schema_url, "alembic_version", schema=schema)
     verify_conversation_turns_snapshot(schema_url, before_snapshot)
 
@@ -351,7 +411,11 @@ def test_postgres_upgrade_preexisting_sql_database_preserves_turns(
     assert asyncio.run(repository.get_turns(second_id, "user-a")) == []
     assert not asyncio.run(repository.append_turn(first_id, "user-a", 2, "Attempted hijack", "Denied"))
 
-    # Downgrading back through 002 and 001 and re-upgrading to 003 preserves conversation_id and turn_number.
+    # Downgrading back through 003, 002, and 001 and re-upgrading to 004 preserves conversation_id and turn_number.
+    downgrade_database(schema_url, "003")
+    assert get_current_revision(schema_url) == "003"
+    verify_conversation_turns_snapshot(schema_url, before_snapshot)
+
     downgrade_database(schema_url, "002")
     assert get_current_revision(schema_url) == "002"
     verify_conversation_turns_snapshot(schema_url, before_snapshot)
@@ -360,8 +424,8 @@ def test_postgres_upgrade_preexisting_sql_database_preserves_turns(
     assert get_current_revision(schema_url) == "001"
     verify_conversation_turns_snapshot(schema_url, before_snapshot)
 
-    upgrade_database(schema_url, "003")
-    assert get_current_revision(schema_url) == "003"
+    upgrade_database(schema_url, "004")
+    assert get_current_revision(schema_url) == "004"
     verify_conversation_turns_snapshot(schema_url, before_snapshot)
 
 
@@ -394,6 +458,43 @@ def test_postgres_migration_002_003_roundtrip_preserves_owned_turns(
     verify_conversation_turns_snapshot(schema_url, records)
 
 
+def test_postgres_migration_003_004_roundtrip_preserves_turns(
+    isolated_postgres_schema: tuple[str, str],
+) -> None:
+    schema, schema_url = isolated_postgres_schema
+    upgrade_database(schema_url, "003")
+    assert get_current_revision(schema_url) == "003"
+    assert not _table_exists(schema_url, "user_quota_windows", schema=schema)
+    assert not _table_exists(schema_url, "inference_leases", schema=schema)
+
+    first_id = uuid4()
+    second_id = uuid4()
+    records = [
+        ConversationTurnRecord(first_id, 0, b"Owned Q1", b"Owned A1", owner_id="user-a"),
+        ConversationTurnRecord(first_id, 1, b"Owned Q2", b"Owned A2", owner_id="user-a"),
+        ConversationTurnRecord(second_id, 0, b"Unowned Q1", b"Unowned A1", owner_id=None),
+    ]
+    assert restore_conversation_turns(schema_url, records) == 3
+
+    upgrade_database(schema_url, "004")
+    assert get_current_revision(schema_url) == "004"
+    assert _table_exists(schema_url, "user_quota_windows", schema=schema)
+    assert _table_exists(schema_url, "inference_leases", schema=schema)
+    verify_conversation_turns_snapshot(schema_url, records)
+
+    downgrade_database(schema_url, "003")
+    assert get_current_revision(schema_url) == "003"
+    assert not _table_exists(schema_url, "user_quota_windows", schema=schema)
+    assert not _table_exists(schema_url, "inference_leases", schema=schema)
+    verify_conversation_turns_snapshot(schema_url, records)
+
+    upgrade_database(schema_url, "004")
+    assert get_current_revision(schema_url) == "004"
+    assert _table_exists(schema_url, "user_quota_windows", schema=schema)
+    assert _table_exists(schema_url, "inference_leases", schema=schema)
+    verify_conversation_turns_snapshot(schema_url, records)
+
+
 def test_postgres_stamp_existing_sql_database(isolated_postgres_schema: tuple[str, str]) -> None:
     schema, schema_url = isolated_postgres_schema
 
@@ -410,7 +511,7 @@ def test_postgres_stamp_existing_sql_database(isolated_postgres_schema: tuple[st
     verify_conversation_turns_snapshot(schema_url, legacy)
 
     upgrade_database(schema_url, "head")
-    assert get_current_revision(schema_url) == "003"
+    assert get_current_revision(schema_url) == "004"
     verify_conversation_turns_snapshot(schema_url, legacy)
 
 

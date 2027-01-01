@@ -44,6 +44,13 @@ class Settings(BaseSettings):
     auth_audience: str | None = Field(default=None, min_length=1, pattern=r"\S")
     auth_algorithms: tuple[str, ...] | None = None
 
+    user_quota_requests: int = Field(default=60, gt=0)
+    user_quota_window_seconds: int = Field(default=60, gt=0)
+    max_concurrent_inferences: int = Field(default=8, gt=0)
+    inference_queue_timeout_seconds: float = Field(default=5.0, ge=0, allow_inf_nan=False)
+    retry_after_seconds: int = Field(default=5, gt=0)
+    inference_lease_ttl_seconds: int = Field(default=120, gt=0)
+
     @field_validator("approved_provider_hosts", mode="before")
     @classmethod
     def parse_approved_provider_hosts(cls, value: object) -> object:
