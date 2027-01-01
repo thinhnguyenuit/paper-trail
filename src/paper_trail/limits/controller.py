@@ -7,8 +7,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 from uuid import UUID, uuid4
 
-from psycopg import AsyncConnection
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert
 
+from paper_trail.db.engine import Database
+from paper_trail.db.schema import inference_leases_table as leases
+from paper_trail.db.schema import user_quota_windows_table as quotas
 from paper_trail.limits.exceptions import InferenceCapacityExceeded, UserQuotaExceeded
 
 # Fixed 32-bit advisory lock namespace paired with hashtext(current_schema()) so
@@ -89,7 +93,7 @@ class PostgresResourceLimiter:
 
     def __init__(
         self,
-        database_url: str,
+        database: Database,
         *,
         user_quota_requests: int = 60,
         user_quota_window_seconds: int = 60,
@@ -101,7 +105,7 @@ class PostgresResourceLimiter:
         wall_clock: Callable[[], float] = time.time,
         monotonic_clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self.database_url = database_url
+        self.database = database
         self.user_quota_requests = user_quota_requests
         self.user_quota_window_seconds = user_quota_window_seconds
         self.max_concurrent_inferences = max_concurrent_inferences
@@ -114,48 +118,37 @@ class PostgresResourceLimiter:
 
     async def _consume_quota(self, owner_id: str) -> None:
         window_start, retry_after = _window_bucket(self._wall_clock(), self.user_quota_window_seconds)
-        async with await AsyncConnection.connect(self.database_url, autocommit=True) as connection:
-            cursor = await connection.execute(
-                """
-                INSERT INTO user_quota_windows (owner_id, window_start, request_count)
-                VALUES (%s, %s, 1)
-                ON CONFLICT (owner_id, window_start) DO UPDATE
-                    SET request_count = user_quota_windows.request_count + 1
-                    WHERE user_quota_windows.request_count < %s
-                RETURNING request_count
-                """,
-                (owner_id, window_start, self.user_quota_requests),
+        statement = (
+            insert(quotas)
+            .values(owner_id=owner_id, window_start=window_start, request_count=1)
+            .on_conflict_do_update(
+                index_elements=quotas.primary_key.columns,
+                set_={"request_count": quotas.c.request_count + 1},
+                where=quotas.c.request_count < self.user_quota_requests,
             )
-            if cursor.rowcount != 1:
+            .returning(quotas.c.request_count)
+        )
+        async with self.database.sessions.begin() as session:
+            if await session.scalar(statement) is None:
                 raise UserQuotaExceeded(retry_after_seconds=retry_after)
 
     async def _try_acquire_lease(self, owner_id: str) -> UUID | None:
         lease_id = uuid4()
         now = datetime.fromtimestamp(self._wall_clock(), tz=UTC)
         expires_at = now + timedelta(seconds=self.inference_lease_ttl_seconds)
-        async with (
-            await AsyncConnection.connect(self.database_url) as connection,
-            connection.transaction(),
-        ):
-            await connection.execute(
-                "SELECT pg_advisory_xact_lock(hashtext(current_schema()), %s)",
-                (_INFERENCE_LEASE_LOCK_ID,),
+        count = sa.select(sa.func.count()).select_from(leases).scalar_subquery()
+        source = sa.select(sa.literal(lease_id), sa.literal(owner_id), sa.literal(expires_at)).where(
+            count < self.max_concurrent_inferences
+        )
+        statement = leases.insert().from_select(["lease_id", "owner_id", "expires_at"], source)
+        async with self.database.sessions.begin() as session:
+            await session.execute(
+                sa.select(
+                    sa.func.pg_advisory_xact_lock(sa.func.hashtext(sa.func.current_schema()), _INFERENCE_LEASE_LOCK_ID)
+                )
             )
-            await connection.execute(
-                "DELETE FROM inference_leases WHERE expires_at <= %s",
-                (now,),
-            )
-            cursor = await connection.execute(
-                """
-                INSERT INTO inference_leases (lease_id, owner_id, expires_at)
-                SELECT %s, %s, %s
-                WHERE (SELECT COUNT(*) FROM inference_leases) < %s
-                """,
-                (lease_id, owner_id, expires_at, self.max_concurrent_inferences),
-            )
-            if cursor.rowcount == 1:
-                return lease_id
-        return None
+            await session.execute(leases.delete().where(leases.c.expires_at <= now))
+            return await session.scalar(statement.returning(leases.c.lease_id))
 
     async def _acquire_lease(self, owner_id: str) -> UUID:
         deadline = self._monotonic_clock() + self.inference_queue_timeout_seconds
@@ -169,11 +162,8 @@ class PostgresResourceLimiter:
             await asyncio.sleep(min(self.poll_interval_seconds, remaining))
 
     async def _release_lease(self, lease_id: UUID) -> None:
-        async with await AsyncConnection.connect(self.database_url, autocommit=True) as connection:
-            await connection.execute(
-                "DELETE FROM inference_leases WHERE lease_id = %s",
-                (lease_id,),
-            )
+        async with self.database.sessions.begin() as session:
+            await session.execute(leases.delete().where(leases.c.lease_id == lease_id))
 
     @asynccontextmanager
     async def acquire(self, owner_id: str) -> AsyncGenerator[None]:

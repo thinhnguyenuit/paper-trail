@@ -1,15 +1,16 @@
 import asyncio
-import math
 import time
 from collections.abc import Awaitable, Callable
 from functools import lru_cache
 from typing import Literal, Protocol
 
 import httpx
-import psycopg
-from psycopg import AsyncConnection
+import sqlalchemy as sa
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.exc import SQLAlchemyError
+
+from paper_trail.db.engine import Database
 
 
 class ReadinessSettings(BaseSettings):
@@ -45,7 +46,7 @@ class ReadinessChecker(Protocol):
     async def __call__(self) -> ReadinessResponse: ...
 
 
-async def check_storage(database_url: str, timeout_seconds: float) -> DependencyCheck:
+async def check_storage(database: Database, timeout_seconds: float) -> DependencyCheck:
     """Verify Postgres reachability with a bounded SELECT 1 probe.
 
     Returns only health status and elapsed latency without leaking connection
@@ -54,17 +55,13 @@ async def check_storage(database_url: str, timeout_seconds: float) -> Dependency
     start = time.monotonic()
 
     async def _probe() -> None:
-        async with await AsyncConnection.connect(
-            database_url,
-            connect_timeout=max(1, math.ceil(timeout_seconds)),
-            autocommit=True,
-        ) as connection:
-            await connection.execute("SELECT 1")
+        async with database.sessions() as session:
+            await session.execute(sa.select(1))
 
     try:
         await asyncio.wait_for(_probe(), timeout=timeout_seconds)
         status: Literal["ok", "unavailable"] = "ok"
-    except psycopg.Error, OSError, ValueError:
+    except SQLAlchemyError, OSError, ValueError:
         status = "unavailable"
 
     latency_ms = round((time.monotonic() - start) * 1000, 2)
@@ -124,14 +121,14 @@ async def run_readiness_checks(
 
 
 def create_readiness_checker(
-    database_url: str,
+    database: Database,
     provider_url: str,
     provider_key: str,
     timeout_seconds: float,
 ) -> ReadinessChecker:
     async def _check() -> ReadinessResponse:
         return await run_readiness_checks(
-            storage_check=lambda: check_storage(database_url, timeout_seconds),
+            storage_check=lambda: check_storage(database, timeout_seconds),
             model_check=lambda: check_model_provider(provider_url, provider_key, timeout_seconds),
         )
 

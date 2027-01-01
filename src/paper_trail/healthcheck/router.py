@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, Field
 
-from paper_trail.dependencies import SettingsDep
+from paper_trail.dependencies import DatabaseDep, SettingsDep
 from paper_trail.healthcheck.readiness import (
     ReadinessChecker,
     ReadinessResponse,
@@ -19,10 +19,11 @@ ReadinessSettingsDep = Annotated[ReadinessSettings, Depends(get_readiness_settin
 
 def get_readiness_checker(
     settings: SettingsDep,
+    database: DatabaseDep,
     readiness_settings: ReadinessSettingsDep,
 ) -> ReadinessChecker:
     return create_readiness_checker(
-        database_url=settings.database_url.get_secret_value(),
+        database=database,
         provider_url=str(settings.provider_url),
         provider_key=settings.provider_key.get_secret_value(),
         timeout_seconds=readiness_settings.readiness_timeout_seconds,

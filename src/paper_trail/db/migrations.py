@@ -7,63 +7,15 @@ import sqlalchemy as sa
 from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
-from psycopg import ProgrammingError
-from psycopg.conninfo import conninfo_to_dict
 from sqlalchemy import create_engine
-from sqlalchemy.engine import URL
 from sqlalchemy.pool import NullPool
+
+from paper_trail.db.engine import normalize_database_url as normalize_alembic_url
+from paper_trail.db.schema import conversation_turns_table
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 ALEMBIC_INI_PATH = PROJECT_ROOT / "alembic.ini"
 MIGRATIONS_DIR = PROJECT_ROOT / "migrations"
-
-_POSTGRES_PREFIXES = ("postgres://", "postgresql://")
-_PASSTHROUGH_PREFIXES = ("postgresql+psycopg://", "sqlite://")
-_CONNINFO_IDENTITY_KEYS = frozenset({"dbname", "host", "user", "service"})
-
-metadata = sa.MetaData()
-conversation_turns_table = sa.Table(
-    "conversation_turns",
-    metadata,
-    sa.Column("conversation_id", sa.Uuid(), nullable=False),
-    sa.Column("turn_number", sa.BigInteger(), nullable=False),
-    sa.Column("user_message", sa.LargeBinary(), nullable=False),
-    sa.Column("assistant_reply", sa.LargeBinary(), nullable=False),
-    sa.Column("owner_id", sa.Text(), nullable=True),
-    sa.Column(
-        "created_at",
-        sa.DateTime(timezone=True),
-        nullable=False,
-        server_default=sa.text("CURRENT_TIMESTAMP"),
-    ),
-    sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
-    sa.CheckConstraint("turn_number >= 0", name="conversation_turns_turn_number_check"),
-    sa.CheckConstraint(
-        "owner_id IS NULL OR length(trim(owner_id)) > 0",
-        name="ck_conversation_turns_owner_id_non_blank",
-    ),
-    sa.PrimaryKeyConstraint("conversation_id", "turn_number"),
-    sa.Index("ix_conversation_turns_owner_conversation", "owner_id", "conversation_id"),
-    sa.Index("ix_conversation_turns_expires_at", "expires_at"),
-)
-user_quota_windows_table = sa.Table(
-    "user_quota_windows",
-    metadata,
-    sa.Column("owner_id", sa.Text(), nullable=False),
-    sa.Column("window_start", sa.BigInteger(), nullable=False),
-    sa.Column("request_count", sa.Integer(), nullable=False),
-    sa.CheckConstraint("request_count >= 0", name="ck_user_quota_windows_request_count_non_negative"),
-    sa.PrimaryKeyConstraint("owner_id", "window_start"),
-)
-inference_leases_table = sa.Table(
-    "inference_leases",
-    metadata,
-    sa.Column("lease_id", sa.Uuid(), nullable=False),
-    sa.Column("owner_id", sa.Text(), nullable=False),
-    sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
-    sa.PrimaryKeyConstraint("lease_id"),
-    sa.Index("ix_inference_leases_expires_at", "expires_at"),
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,61 +27,6 @@ class ConversationTurnRecord:
     user_message: bytes
     assistant_reply: bytes
     owner_id: str | None = None
-
-
-def _optional_str(value: object) -> str | None:
-    return None if value is None else str(value)
-
-
-def normalize_alembic_url(url: str) -> str:
-    """Normalize a Postgres URL, libpq conninfo string, or SQLite URL for SQLAlchemy/Alembic."""
-    stripped = url.strip()
-    if not stripped:
-        raise ValueError("Database URL must not be blank.")
-
-    for prefix in _POSTGRES_PREFIXES:
-        if stripped.startswith(prefix):
-            remainder = stripped.removeprefix(prefix)
-            if not remainder:
-                raise ValueError("Database URL is missing connection target.")
-            return f"postgresql+psycopg://{remainder}"
-
-    for prefix in _PASSTHROUGH_PREFIXES:
-        if stripped.startswith(prefix):
-            remainder = stripped.removeprefix(prefix)
-            if not remainder:
-                raise ValueError("Database URL is missing connection target.")
-            return stripped
-
-    if "://" not in stripped and "=" in stripped:
-        try:
-            params = conninfo_to_dict(stripped)
-        except ProgrammingError as exc:
-            raise ValueError("Unsupported or invalid database URL.") from exc
-        if _CONNINFO_IDENTITY_KEYS.isdisjoint(params):
-            raise ValueError("Unsupported or invalid database URL.")
-        port_raw = params.pop("port", None)
-        try:
-            port = int(str(port_raw)) if port_raw is not None else None
-        except ValueError as exc:
-            raise ValueError("Database URL contains an invalid port.") from exc
-        query = {
-            key: str(value)
-            for key, value in params.items()
-            if key not in {"user", "password", "host", "dbname"} and value is not None
-        }
-        built = URL.create(
-            drivername="postgresql+psycopg",
-            username=_optional_str(params.get("user")),
-            password=_optional_str(params.get("password")),
-            host=_optional_str(params.get("host")),
-            port=port,
-            database=_optional_str(params.get("dbname")),
-            query=query,
-        )
-        return built.render_as_string(hide_password=False)
-
-    raise ValueError("Unsupported or invalid database URL.")
 
 
 def build_alembic_config(database_url: str) -> Config:

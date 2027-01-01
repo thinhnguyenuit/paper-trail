@@ -75,7 +75,7 @@ Alembic revision `004` ([`migrations/versions/004_resource_limits.py`](../migrat
 
 ## Sizing Concurrency Against Neon Postgres Connection Limits
 
-Both `PostgresConversationRepository` and `PostgresResourceLimiter` open short-lived `psycopg.AsyncConnection` instances per database operation rather than holding long-lived connections across LLM calls. Even so, concurrent workers share Neon's pooled `DATABASE_URL` connection capacity during bursts:
+Both `PostgresConversationRepository` and `PostgresResourceLimiter` use async SQLAlchemy Core with the psycopg driver and `NullPool`. Each database operation closes its connection before the next LLM call. Even so, concurrent workers share Neon's pooled `DATABASE_URL` connection capacity during bursts:
 
 - **During active inference**: Each completed chat turn performs up to 5 brief database operations (quota increment, lease acquire, `get_turns`, `append_turn`, lease release), none of which overlap with the upstream LLM wait.
 - **During queue contention**: Queued requests poll `inference_leases` every `25ms` until `INFERENCE_QUEUE_TIMEOUT_SECONDS` expires. A large backlog of simultaneously queued requests across many workers increases connection turnover on PgBouncer.

@@ -4,7 +4,7 @@ import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
-from typing import Literal, Self
+from typing import Literal
 
 import httpx
 import pytest
@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from paper_trail.app import api
 from paper_trail.config import get_settings
+from paper_trail.db.engine import Database
 from paper_trail.healthcheck.readiness import (
     DependencyCheck,
     ReadinessResponse,
@@ -132,9 +133,10 @@ def test_readiness_endpoint_timeout_bounding_and_no_secret_leaks(
         await asyncio.sleep(5.0)
         raise AssertionError("unreachable")
 
-    monkeypatch.setattr("paper_trail.healthcheck.readiness.AsyncConnection.connect", slow_connect)
+    monkeypatch.setattr("psycopg.AsyncConnection.connect", slow_connect)
     monkeypatch.setattr(httpx.AsyncClient, "get", slow_get)
     monkeypatch.setenv("DATABASE_URL", f"postgresql://appuser:{db_secret}@db.example.com:5432/paper_trail")
+    monkeypatch.setenv("APPROVED_PROVIDER_HOSTS", "provider.example.com")
     monkeypatch.setenv("PROVIDER_URL", "https://provider.example.com/v1")
     monkeypatch.setenv("PROVIDER_KEY", provider_secret)
     monkeypatch.setenv("READINESS_TIMEOUT_SECONDS", "0.2")
@@ -275,40 +277,22 @@ async def test_check_model_provider_loopback_http_server() -> None:
 
 
 @pytest.mark.anyio
-async def test_check_storage_success_with_stub_connection(monkeypatch: pytest.MonkeyPatch) -> None:
-    executed_queries: list[str] = []
-
-    class _FakeConnection:
-        async def __aenter__(self) -> Self:
-            return self
-
-        async def __aexit__(self, *args: object) -> None:
-            return None
-
-        async def execute(self, query: str) -> None:
-            executed_queries.append(query)
-
-    async def fake_connect(conninfo: str, *, connect_timeout: int, autocommit: bool) -> _FakeConnection:
-        assert conninfo == "postgresql://example/db"
-        assert connect_timeout == 1
-        assert autocommit is True
-        return _FakeConnection()
-
-    monkeypatch.setattr("paper_trail.healthcheck.readiness.AsyncConnection.connect", fake_connect)
-    result = await check_storage("postgresql://example/db", timeout_seconds=0.5)
+async def test_check_storage_success() -> None:
+    result = await check_storage(Database("sqlite:///:memory:"), timeout_seconds=0.5)
     assert result.status == "ok"
     assert result.latency_ms >= 0
-    assert executed_queries == ["SELECT 1"]
+
+
+def test_invalid_dsn_rejected_at_initialization() -> None:
+    with pytest.raises(ValueError, match="Unsupported or invalid database URL"):
+        Database("not-a-valid-dsn")
 
 
 @pytest.mark.anyio
-async def test_check_storage_invalid_unreachable_and_stalled_dsn() -> None:
-    invalid = await check_storage("not-a-valid-dsn", timeout_seconds=0.5)
-    assert invalid.status == "unavailable"
-
+async def test_check_storage_unreachable_and_stalled_dsn() -> None:
     closed_port = _unused_loopback_port()
     refused = await check_storage(
-        f"postgresql://user:secret-password@127.0.0.1:{closed_port}/paper_trail",
+        Database(f"postgresql://user:secret-password@127.0.0.1:{closed_port}/paper_trail"),
         timeout_seconds=0.5,
     )
     assert refused.status == "unavailable"
@@ -327,7 +311,7 @@ async def test_check_storage_invalid_unreachable_and_stalled_dsn() -> None:
     try:
         start = time.monotonic()
         timed_out = await check_storage(
-            f"postgresql://user:secret@127.0.0.1:{port}/paper_trail?sslmode=disable",
+            Database(f"postgresql://user:secret@127.0.0.1:{port}/paper_trail?sslmode=disable"),
             timeout_seconds=0.15,
         )
         elapsed = time.monotonic() - start
@@ -341,7 +325,7 @@ async def test_check_storage_invalid_unreachable_and_stalled_dsn() -> None:
 
 @pytest.mark.anyio
 async def test_check_storage_against_real_postgres(postgres_url: str) -> None:
-    result = await check_storage(postgres_url, timeout_seconds=2.0)
+    result = await check_storage(Database(postgres_url), timeout_seconds=2.0)
     assert result.status == "ok"
     assert result.latency_ms >= 0
 

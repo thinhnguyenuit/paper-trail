@@ -3,8 +3,6 @@ import base64
 import hashlib
 import hmac
 import json
-import sqlite3
-from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -15,8 +13,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from jwt.algorithms import RSAAlgorithm
-from psycopg import IntegrityError, connect
 from pydantic import AnyHttpUrl, SecretStr, ValidationError
+from sqlalchemy.exc import IntegrityError
 
 from paper_trail.auth import (
     AuthenticatedUser,
@@ -25,11 +23,11 @@ from paper_trail.auth import (
     get_token_verifier,
 )
 from paper_trail.config import Settings, get_settings
-from paper_trail.conversations.postgres_repository import PostgresConversationRepository
 from paper_trail.conversations.repository import ConversationRepository, ConversationTurn
 from paper_trail.dependencies import get_ai_client
 from paper_trail.integrations.llm.schema import ChatMessage
 from tests.conftest import TEST_JWT_SECRET, make_auth_headers, make_jwt
+from tests.database import fetch_raw_rows, insert_legacy_unowned_turn
 from tests.sqlite_repository import SQLiteConversationRepository
 
 
@@ -51,66 +49,6 @@ def _rsa_public_jwk(public_key: rsa.RSAPublicKey, kid: str) -> jwt.PyJWK:
     jwk_data = json.loads(RSAAlgorithm.to_jwk(public_key))
     jwk_data["kid"] = kid
     return jwt.PyJWK.from_dict(jwk_data)
-
-
-def _insert_legacy_unowned_turn(
-    repository: ConversationRepository,
-    conversation_id: UUID,
-    turn_number: int = 0,
-    user_message: str = "Legacy question",
-    assistant_reply: str = "Legacy answer",
-) -> None:
-    if isinstance(repository, SQLiteConversationRepository):
-        with closing(sqlite3.connect(repository.path)) as connection, connection:
-            connection.execute(
-                """
-                INSERT INTO conversation_turns (conversation_id, turn_number, owner_id, user_message, assistant_reply)
-                VALUES (?, ?, NULL, ?, ?)
-                """,
-                (str(conversation_id), turn_number, user_message, assistant_reply),
-            )
-        return
-    if isinstance(repository, PostgresConversationRepository):
-        with connect(repository.database_url, autocommit=True) as connection:
-            connection.execute(
-                """
-                INSERT INTO conversation_turns (conversation_id, turn_number, owner_id, user_message, assistant_reply)
-                VALUES (%s, %s, NULL, %s, %s)
-                """,
-                (conversation_id, turn_number, user_message.encode(), assistant_reply.encode()),
-            )
-        return
-    raise AssertionError(f"Unsupported repository type: {type(repository)!r}")
-
-
-def _fetch_raw_rows(
-    repository: ConversationRepository, conversation_id: UUID
-) -> list[tuple[int, str | None, str, str]]:
-    if isinstance(repository, SQLiteConversationRepository):
-        with closing(sqlite3.connect(repository.path)) as connection:
-            rows = connection.execute(
-                """
-                SELECT turn_number, owner_id, user_message, assistant_reply
-                FROM conversation_turns
-                WHERE conversation_id = ?
-                ORDER BY turn_number
-                """,
-                (str(conversation_id),),
-            ).fetchall()
-        return [(row[0], row[1], row[2], row[3]) for row in rows]
-    if isinstance(repository, PostgresConversationRepository):
-        with connect(repository.database_url, autocommit=True) as connection:
-            rows = connection.execute(
-                """
-                SELECT turn_number, owner_id, user_message, assistant_reply
-                FROM conversation_turns
-                WHERE conversation_id = %s
-                ORDER BY turn_number
-                """,
-                (conversation_id,),
-            ).fetchall()
-        return [(row[0], row[1], row[2].decode(), row[3].decode()) for row in rows]
-    raise AssertionError(f"Unsupported repository type: {type(repository)!r}")
 
 
 def _make_unsigned_none_jwt(subject: str = "user-a") -> str:
@@ -468,7 +406,7 @@ def test_http_cross_user_and_legacy_isolation(
     monkeypatch.setitem(sqlite_api.dependency_overrides, get_ai_client, lambda: stub_ai)
 
     legacy_id = uuid4()
-    _insert_legacy_unowned_turn(sqlite_repository, legacy_id, 0, "Legacy Q", "Legacy A")
+    insert_legacy_unowned_turn(sqlite_repository, legacy_id, 0, "Legacy Q", "Legacy A")
 
     headers_a = make_auth_headers("user-a")
     headers_b = make_auth_headers("user-b")
@@ -517,7 +455,7 @@ def test_http_cross_user_and_legacy_isolation(
         assert third.status_code == 200
         assert len(stub_ai.calls) == 3
 
-    assert _fetch_raw_rows(sqlite_repository, legacy_id) == [(0, None, "Legacy Q", "Legacy A")]
+    assert fetch_raw_rows(sqlite_repository, legacy_id) == [(0, None, "Legacy Q", "Legacy A")]
     assert asyncio.run(sqlite_repository.get_turns(UUID(conversation_id), "user-b")) == []
     assert [t.number for t in asyncio.run(sqlite_repository.get_turns(UUID(conversation_id), "user-a"))] == [1, 2]
 
@@ -543,7 +481,7 @@ async def test_repository_cross_user_isolation(repository: ConversationRepositor
 @pytest.mark.anyio
 async def test_repository_legacy_unowned_isolation(repository: ConversationRepository) -> None:
     legacy_id = uuid4()
-    _insert_legacy_unowned_turn(repository, legacy_id, 0, "Old question", "Old answer")
+    insert_legacy_unowned_turn(repository, legacy_id, 0, "Old question", "Old answer")
 
     for user in ("user-a", "user-b"):
         assert await repository.get_turns(legacy_id, user) == []
@@ -551,11 +489,11 @@ async def test_repository_legacy_unowned_isolation(repository: ConversationRepos
         assert not await repository.append_turn(legacy_id, user, 1, "Append", "Denied")
 
     # Legacy row remains completely untouched.
-    assert _fetch_raw_rows(repository, legacy_id) == [(0, None, "Old question", "Old answer")]
+    assert fetch_raw_rows(repository, legacy_id) == [(0, None, "Old question", "Old answer")]
 
 
 @pytest.mark.anyio
 async def test_repository_rejects_blank_owner_id_via_db_constraint(repository: ConversationRepository) -> None:
     conversation_id = uuid4()
-    with pytest.raises((sqlite3.IntegrityError, IntegrityError)):
+    with pytest.raises(IntegrityError):
         await repository.append_turn(conversation_id, "   ", 0, "Blank owner", "Denied")

@@ -16,7 +16,7 @@ Paper Trail separates process liveness from dependency readiness:
 ### Readiness Behavior and Configuration
 
 - `GET /health/ready` runs the storage and model provider probes **concurrently**, bounding total wall-clock time to `READINESS_TIMEOUT_SECONDS` (default `2.0`, must be `> 0`).
-- **Storage check**: Connects via `psycopg.AsyncConnection.connect(DATABASE_URL, connect_timeout=..., autocommit=True)` and executes `SELECT 1`.
+- **Storage check**: Executes `SELECT 1` through the shared session factory. The readiness timeout covers both connecting and executing the query.
 - **Model provider check**: Sends `GET <PROVIDER_URL>/models` with `Authorization: Bearer <PROVIDER_KEY>` via `httpx.AsyncClient`. HTTP `2xx` is treated as `"ok"`; non-`2xx`, network errors, and timeouts return `"unavailable"`.
 - **No secret leakage**: Responses contain only `status` and `latency_ms` per dependency (`storage`, `model`). Connection strings, API keys, hostnames, raw DB exceptions, and upstream response bodies are never returned.
 
@@ -143,9 +143,9 @@ psql "$DATABASE_URL_UNPOOLED" -v ON_ERROR_STOP=1 -f migrations/001_conversation_
 
 ### Current Runtime Connection Behavior
 
-`PostgresConversationRepository` currently opens a new `psycopg.AsyncConnection` per operation (`get_turns` and `append_turn`) with `autocommit=True` and closes it immediately after the query finishes:
+Each worker creates one async SQLAlchemy engine and one session factory at startup. The conversation repository, resource limiter, and readiness probe share them. Each operation opens its own session and closes it when the operation finishes. Writes commit or roll back as a unit. SQLAlchemy uses psycopg with `NullPool` so Neon handles connection pooling. FastAPI disposes the engine at shutdown.
 
-- Each `POST /v1/chat` request performs two short database operations (`get_turns` before calling the model provider and `append_turn` after receiving the reply).
+- Chat requests read any existing history before inference and save completed turns afterward. Quota and lease operations use separate transactions.
 - Database connections are **not held open** while waiting on the model provider (`LLM_TIMEOUT_SECONDS`), which avoids tying up Postgres slots during slow LLM generations.
 - Peak simultaneous DB connections across the fleet are bounded by:
 
@@ -157,7 +157,7 @@ peak_db_connections ≈ concurrent_db_operations + concurrent_readiness_probes
 
 - **PgBouncer pooled limits**: Neon's PgBouncer pooler supports up to ~10,000 client connections multiplexed onto the compute's underlying Postgres `max_connections` (which scales with compute size, e.g. ~104 at 0.25 CU, ~450 at 1 CU, ~900 at 2 CU).
 - **Scale-to-zero cold starts**: If Neon compute auto-suspends during idle periods, waking compute can take ~0.5–2 seconds. Set `READINESS_TIMEOUT_SECONDS` to `2.0`–`3.0`s (with `failureThreshold: 3`) or disable scale-to-zero for latency-sensitive production deployments.
-- **Future connection pooling (`psycopg_pool.AsyncConnectionPool`)**: If `PostgresConversationRepository` is upgraded to a lifespan-managed `AsyncConnectionPool`, size `max_size` per worker explicitly:
+- **Future application pooling** would require budgeting SQLAlchemy’s `pool_size + max_overflow` across all engines per worker.
 
 ```text
 replicas × workers_per_replica × pool_max_size + migration_headroom <= target_neon_connection_budget

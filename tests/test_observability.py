@@ -3,6 +3,7 @@ import logging
 import sys
 from collections.abc import Sequence
 from typing import Any
+from unittest.mock import create_autospec
 from uuid import UUID, uuid4
 
 import pytest
@@ -13,11 +14,11 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
-from psycopg import OperationalError
+from sqlalchemy.exc import OperationalError
 from starlette.types import Message, Receive, Scope, Send
 
 from paper_trail.config import get_settings
-from paper_trail.conversations.repository import ConversationRepository, ConversationTurn
+from paper_trail.conversations.repository import ConversationRepository
 from paper_trail.dependencies import get_ai_client, get_conversation_repository
 from paper_trail.integrations.llm.client import AIClient
 from paper_trail.integrations.llm.exceptions import LLMError, LLMInvalidResponse, LLMTimeout, LLMUnavailable
@@ -46,6 +47,7 @@ from paper_trail.observability import (
     safe_span_attributes,
     set_request_id,
 )
+from tests.conftest import make_auth_headers
 
 
 class _StubAIClient:
@@ -58,17 +60,6 @@ class _StubAIClient:
             raise self._error
         assert self._reply is not None
         return self._reply
-
-
-class _FailingRepository:
-    def __init__(self, error: Exception) -> None:
-        self._error = error
-
-    async def get_turns(self, conversation_id: UUID) -> list[ConversationTurn]:
-        raise self._error
-
-    async def append_turn(self, conversation_id: UUID, turn_number: int, message: str, reply: str) -> bool:
-        raise self._error
 
 
 @pytest.fixture(autouse=True)
@@ -142,12 +133,12 @@ def test_request_id_middleware_propagation_and_rejection(api_client: TestClient)
     not_found = api_client.post(
         "/v1/chat",
         json={"msg": "Follow-up", "model": "test-model", "conversation_id": str(uuid4())},
-        headers={REQUEST_ID_HEADER: "err-404-id"},
+        headers={**make_auth_headers(), REQUEST_ID_HEADER: "err-404-id"},
     )
     assert not_found.status_code == 404
     assert not_found.headers[REQUEST_ID_HEADER] == "err-404-id"
 
-    invalid = api_client.post("/v1/chat", json={}, headers={REQUEST_ID_HEADER: "err-422-id"})
+    invalid = api_client.post("/v1/chat", json={}, headers={**make_auth_headers(), REQUEST_ID_HEADER: "err-422-id"})
     assert invalid.status_code == 422
     assert invalid.headers[REQUEST_ID_HEADER] == "err-422-id"
 
@@ -353,7 +344,7 @@ def test_llm_errors_emit_privacy_safe_logs_metrics_and_spans(
         response = client.post(
             "/v1/chat",
             json={"msg": "SENSITIVE_PROMPT_TEXT", "model": "test-model"},
-            headers={REQUEST_ID_HEADER: f"llm-{expected_status}"},
+            headers={**make_auth_headers(), REQUEST_ID_HEADER: f"llm-{expected_status}"},
         )
 
     assert response.status_code == expected_status
@@ -429,7 +420,11 @@ def test_privacy_guarantees_across_success_llm_and_postgres_failures(
             ok_resp = client.post(
                 "/v1/chat",
                 json={"msg": msg_sentinel, "model": "test-model"},
-                headers={REQUEST_ID_HEADER: "priv-ok-1", "Authorization": f"Bearer {provider_key_sentinel}"},
+                headers={
+                    **make_auth_headers(),
+                    REQUEST_ID_HEADER: "priv-ok-1",
+                    "X-Provider-Key": provider_key_sentinel,
+                },
             )
             assert ok_resp.status_code == 200
             assert ok_resp.json()["reply"] == reply_sentinel
@@ -445,7 +440,7 @@ def test_privacy_guarantees_across_success_llm_and_postgres_failures(
             llm_err_resp = client.post(
                 "/v1/chat",
                 json={"msg": msg_sentinel, "model": "test-model"},
-                headers={REQUEST_ID_HEADER: "priv-llm-503"},
+                headers={**make_auth_headers(), REQUEST_ID_HEADER: "priv-llm-503"},
             )
             assert llm_err_resp.status_code == 503
             assert llm_err_resp.json() == {"detail": "Model unavailable"}
@@ -453,19 +448,22 @@ def test_privacy_guarantees_across_success_llm_and_postgres_failures(
 
         # 3. Unexpected Postgres OperationalError containing DSN password + SQL params
         db_error = OperationalError(
-            f"connection failed: postgresql://neondb_owner:{db_pass_sentinel}@ep-test.neon.tech/neondb "
-            f"password={db_pass_sentinel} user_message={db_sql_msg_sentinel} assistant_reply={db_sql_reply_sentinel}"
+            "SELECT * FROM conversation_turns",
+            {"user_message": db_sql_msg_sentinel, "assistant_reply": db_sql_reply_sentinel},
+            OSError(f"connection failed: postgresql://neondb_owner:{db_pass_sentinel}@ep-test.neon.tech/neondb"),
         )
 
         def _override_failing_repo() -> ConversationRepository:
-            return _FailingRepository(db_error)
+            repository = create_autospec(ConversationRepository, instance=True)
+            repository.get_turns.side_effect = db_error
+            return repository
 
         monkeypatch.setitem(sqlite_api.dependency_overrides, get_conversation_repository, _override_failing_repo)
         with TestClient(sqlite_api) as client:
             db_err_resp = client.post(
                 "/v1/chat",
                 json={"msg": msg_sentinel, "model": "test-model", "conversation_id": str(uuid4())},
-                headers={REQUEST_ID_HEADER: "priv-db-500"},
+                headers={**make_auth_headers(), REQUEST_ID_HEADER: "priv-db-500"},
             )
             assert db_err_resp.status_code == 500
             assert db_err_resp.json() == {"detail": "Internal server error"}
