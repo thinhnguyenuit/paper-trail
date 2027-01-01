@@ -8,12 +8,24 @@ from paper_trail.config import Settings, get_settings
 from paper_trail.conversations.context import ContextBudget
 from paper_trail.conversations.postgres_repository import PostgresConversationRepository
 from paper_trail.conversations.repository import ConversationRepository
+from paper_trail.db.engine import Database
 from paper_trail.integrations.llm.client import AIClient
 from paper_trail.integrations.llm.openai import OpenAIClient
 from paper_trail.limits.controller import PostgresResourceLimiter, ResourceLimiter
 from paper_trail.protection.service import DataRetentionService, DeletionTarget
 
 SettingsDep = Annotated[Settings, Depends(get_settings, scope="lifespan")]
+
+
+async def get_database(settings: SettingsDep) -> AsyncIterator[Database]:
+    database = Database(settings.database_url.get_secret_value())
+    try:
+        yield database
+    finally:
+        await database.engine.dispose()
+
+
+DatabaseDep = Annotated[Database, Depends(get_database, scope="lifespan")]
 
 
 def get_context_budget(settings: SettingsDep) -> ContextBudget:
@@ -30,17 +42,17 @@ async def get_ai_client(settings: SettingsDep) -> AsyncIterator[AIClient]:
         yield OpenAIClient(client)
 
 
-async def get_conversation_repository(settings: SettingsDep) -> ConversationRepository:
+async def get_conversation_repository(settings: SettingsDep, database: DatabaseDep) -> ConversationRepository:
     return PostgresConversationRepository(
-        settings.database_url.get_secret_value(),
+        database,
         settings.history_turn_limit,
         retention_days=settings.message_retention_days,
     )
 
 
-def get_resource_limiter(settings: SettingsDep) -> ResourceLimiter:
+def get_resource_limiter(settings: SettingsDep, database: DatabaseDep) -> ResourceLimiter:
     return PostgresResourceLimiter(
-        settings.database_url.get_secret_value(),
+        database,
         user_quota_requests=settings.user_quota_requests,
         user_quota_window_seconds=settings.user_quota_window_seconds,
         max_concurrent_inferences=settings.max_concurrent_inferences,

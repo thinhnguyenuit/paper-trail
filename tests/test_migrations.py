@@ -24,6 +24,7 @@ from paper_trail.db import (
     upgrade_database,
     verify_conversation_turns_snapshot,
 )
+from paper_trail.db.engine import Database
 
 SQL_INITIAL_MIGRATION = Path(__file__).resolve().parents[1] / "migrations" / "001_conversation_turns.sql"
 
@@ -406,7 +407,7 @@ def test_postgres_upgrade_preexisting_sql_database_preserves_turns(
     verify_conversation_turns_snapshot(schema_url, before_snapshot)
 
     # Pre-existing unowned rows are isolated from authenticated users.
-    repository = PostgresConversationRepository(schema_url, history_turn_limit=10)
+    repository = PostgresConversationRepository(Database(schema_url), history_turn_limit=10)
     assert asyncio.run(repository.get_turns(first_id, "user-a")) == []
     assert asyncio.run(repository.get_turns(second_id, "user-a")) == []
     assert not asyncio.run(repository.append_turn(first_id, "user-a", 2, "Attempted hijack", "Denied"))
@@ -519,7 +520,7 @@ def test_postgres_backup_and_restore_simulation(isolated_postgres_schema: tuple[
     schema, schema_url = isolated_postgres_schema
     upgrade_database(schema_url)
 
-    repository = PostgresConversationRepository(schema_url, history_turn_limit=10)
+    repository = PostgresConversationRepository(Database(schema_url), history_turn_limit=10)
     first_id = uuid4()
     second_id = uuid4()
     assert asyncio.run(repository.append_turn(first_id, "user-a", 0, "Q1 revenue\x00💰", "Revenue: $1.2B\x00"))

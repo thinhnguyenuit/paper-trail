@@ -5,7 +5,8 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 from sqlalchemy.engine import Connection
 
-from paper_trail.db.migrations import metadata, normalize_alembic_url
+from paper_trail.db.migrations import normalize_alembic_url
+from paper_trail.db.schema import metadata
 
 config = context.config
 

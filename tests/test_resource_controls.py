@@ -21,6 +21,7 @@ from pydantic import SecretStr, ValidationError
 from paper_trail.config import Settings
 from paper_trail.conversations.postgres_repository import PostgresConversationRepository
 from paper_trail.conversations.repository import ConversationTurn
+from paper_trail.db.engine import Database
 from paper_trail.db.migrations import upgrade_database
 from paper_trail.dependencies import get_ai_client, get_resource_limiter
 from paper_trail.integrations.llm.exceptions import LLMUnavailable
@@ -128,7 +129,7 @@ def test_resource_control_settings_validation() -> None:
     assert valid.retry_after_seconds == 10
     assert valid.inference_lease_ttl_seconds == 90
 
-    limiter = get_resource_limiter(valid)
+    limiter = get_resource_limiter(valid, Database(valid.database_url.get_secret_value()))
     assert isinstance(limiter, PostgresResourceLimiter)
     assert limiter.user_quota_requests == 120
     assert limiter.user_quota_window_seconds == 30
@@ -481,7 +482,7 @@ async def test_http_chat_concurrent_requests_enforce_per_user_quota_and_slots(
 async def test_postgres_limiter_quota_isolation_and_window_reset(isolated_postgres_url: str) -> None:
     clock = _MutableClock(2000.2)  # window [1980, 2040) -> 39.8s remaining -> Retry-After: 40
     limiter = PostgresResourceLimiter(
-        isolated_postgres_url,
+        Database(isolated_postgres_url),
         user_quota_requests=2,
         user_quota_window_seconds=60,
         max_concurrent_inferences=4,
@@ -515,7 +516,7 @@ async def test_postgres_limiter_concurrency_queue_error_release_and_stale_lease_
 ) -> None:
     clock = _MutableClock(5000.0)
     limiter = PostgresResourceLimiter(
-        isolated_postgres_url,
+        Database(isolated_postgres_url),
         user_quota_requests=20,
         max_concurrent_inferences=2,
         inference_queue_timeout_seconds=0.15,
@@ -599,8 +600,9 @@ def _multi_worker_quota_entry(
     result_queue: Queue[dict[str, Any]],
 ) -> None:
     async def _run() -> dict[str, Any]:
+        database = Database(database_url)
         limiter = PostgresResourceLimiter(
-            database_url,
+            database,
             user_quota_requests=5,
             user_quota_window_seconds=300,
             max_concurrent_inferences=8,
@@ -608,7 +610,7 @@ def _multi_worker_quota_entry(
             retry_after_seconds=5,
             wall_clock=lambda: 10_000.0,
         )
-        repository = PostgresConversationRepository(database_url, history_turn_limit=10)
+        repository = PostgresConversationRepository(database, history_turn_limit=10)
         allowed = 0
         quota_rejected = 0
         retry_afters: list[int] = []
@@ -659,8 +661,9 @@ def _multi_worker_concurrency_entry(
     result_queue: Queue[dict[str, Any]],
 ) -> None:
     async def _run() -> dict[str, Any]:
+        database = Database(database_url)
         limiter = PostgresResourceLimiter(
-            database_url,
+            database,
             user_quota_requests=50,
             user_quota_window_seconds=300,
             max_concurrent_inferences=2,
@@ -668,7 +671,7 @@ def _multi_worker_concurrency_entry(
             retry_after_seconds=4,
             poll_interval_seconds=0.015,
         )
-        repository = PostgresConversationRepository(database_url, history_turn_limit=10)
+        repository = PostgresConversationRepository(database, history_turn_limit=10)
         owner = f"concurrent-user-{worker_id}"
 
         try:
@@ -765,7 +768,7 @@ def test_postgres_multi_worker_concurrent_inference_limit_and_db_concurrency(iso
     assert _count_active_leases(isolated_postgres_url) == 0
 
     # Verify every successful worker's conversation turn was durably persisted.
-    repository = PostgresConversationRepository(isolated_postgres_url, history_turn_limit=10)
+    repository = PostgresConversationRepository(Database(isolated_postgres_url), history_turn_limit=10)
     for item in succeeded:
         turns = asyncio.run(repository.get_turns(UUID(item["conversation_id"]), f"concurrent-user-{item['worker_id']}"))
         assert len(turns) == 1

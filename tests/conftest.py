@@ -16,6 +16,7 @@ from pydantic import SecretStr
 from paper_trail.app import api
 from paper_trail.config import Settings, get_settings
 from paper_trail.conversations.repository import ConversationRepository
+from paper_trail.db.engine import Database
 from paper_trail.db.migrations import upgrade_database
 from paper_trail.dependencies import SettingsDep, get_conversation_repository, get_resource_limiter
 from paper_trail.limits.controller import InMemoryResourceLimiter, ResourceLimiter
@@ -87,7 +88,7 @@ async def repository(
     if request.param == "postgres":
         url = request.getfixturevalue("postgres_url")
         settings = Settings(database_url=SecretStr(url), history_turn_limit=2)
-        return await get_conversation_repository(settings)
+        return await get_conversation_repository(settings, Database(settings.database_url.get_secret_value()))
     return sqlite_repository
 
 

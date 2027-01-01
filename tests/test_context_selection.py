@@ -19,6 +19,7 @@ from paper_trail.conversations.exceptions import ConversationConflict, PromptToo
 from paper_trail.conversations.repository import ConversationRepository, ConversationTurn
 from paper_trail.conversations.schema import Message
 from paper_trail.conversations.service import handle_conversation, prepare_turn, save_turn
+from paper_trail.db.engine import Database
 from paper_trail.dependencies import get_ai_client, get_context_budget, get_conversation_repository
 from paper_trail.integrations.llm.schema import ChatMessage
 from tests.conftest import make_auth_headers
@@ -47,7 +48,7 @@ async def full_history_repository(request: pytest.FixtureRequest, tmp_path: Path
     if request.param == "postgres":
         url = request.getfixturevalue("postgres_url")
         settings = Settings(database_url=SecretStr(url), history_turn_limit=10)
-        return await get_conversation_repository(settings)
+        return await get_conversation_repository(settings, Database(settings.database_url.get_secret_value()))
     return SQLiteConversationRepository(tmp_path / "full_history.sqlite3", history_turn_limit=10)
 
 
