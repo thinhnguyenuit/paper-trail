@@ -1,10 +1,10 @@
 from fastapi import APIRouter, HTTPException
 
 from paper_trail.auth.dependencies import CurrentUserDep
-from paper_trail.conversations.exceptions import ConversationConflict, ConversationNotFound
+from paper_trail.conversations.exceptions import ConversationConflict, ConversationNotFound, PromptTooLargeError
 from paper_trail.conversations.schema import ChatResponse, ErrorResponse, Message
 from paper_trail.conversations.service import handle_conversation
-from paper_trail.dependencies import AIClientDep, ConversationRepositoryDep, ResourceLimiterDep
+from paper_trail.dependencies import AIClientDep, ContextBudgetDep, ConversationRepositoryDep, ResourceLimiterDep
 from paper_trail.limits.exceptions import InferenceCapacityExceeded, UserQuotaExceeded
 
 router = APIRouter(tags=["Conversations"])
@@ -26,6 +26,10 @@ _RETRY_AFTER_HEADER = {
         404: {"model": ErrorResponse, "description": "Conversation not found"},
         409: {"model": ErrorResponse, "description": "Conversation changed; retry the request"},
         413: {"description": "Request exceeds 256 KiB"},
+        422: {
+            "model": ErrorResponse,
+            "description": "Invalid request or message exceeds available context token budget",
+        },
         429: {
             "model": ErrorResponse,
             "description": "User request quota exceeded; retry after Retry-After seconds",
@@ -46,10 +50,17 @@ async def chat(
     ai_client: AIClientDep,
     repository: ConversationRepositoryDep,
     resource_limiter: ResourceLimiterDep,
+    context_budget: ContextBudgetDep,
 ) -> ChatResponse:
     try:
         async with resource_limiter.acquire(current_user.subject):
-            return await handle_conversation(message, ai_client, repository, current_user.subject)
+            return await handle_conversation(
+                message,
+                ai_client,
+                repository,
+                current_user.subject,
+                context_budget=context_budget,
+            )
     except UserQuotaExceeded as exc:
         raise HTTPException(
             status_code=429,
@@ -66,3 +77,5 @@ async def chat(
         raise HTTPException(status_code=404, detail="Conversation not found") from exc
     except ConversationConflict as exc:
         raise HTTPException(status_code=409, detail="Conversation changed; retry the request") from exc
+    except PromptTooLargeError as exc:
+        raise HTTPException(status_code=422, detail="Message exceeds available context token budget") from exc

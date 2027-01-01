@@ -62,6 +62,10 @@ def test_settings_defaults_without_env_file(monkeypatch: pytest.MonkeyPatch) -> 
     assert settings.require_https_for_remote_providers is True
     assert settings.message_retention_days == 30
     assert settings.history_turn_limit == 20
+    assert settings.context_window_tokens == 8192
+    assert settings.system_instructions_token_budget == 512
+    assert settings.retrieved_passages_token_budget == 1024
+    assert settings.model_output_token_budget == 1024
     assert settings.llm_timeout_seconds == 60
     assert settings.llm_max_retries == 0
     assert settings.auth_jwks_url is None

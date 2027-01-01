@@ -4,3 +4,7 @@ class ConversationNotFound(Exception):
 
 class ConversationConflict(Exception):
     pass
+
+
+class PromptTooLargeError(Exception):
+    pass
