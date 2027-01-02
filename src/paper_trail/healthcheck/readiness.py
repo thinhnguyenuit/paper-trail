@@ -46,26 +46,36 @@ class ReadinessChecker(Protocol):
     async def __call__(self) -> ReadinessResponse: ...
 
 
+async def _run_probe(
+    probe: Callable[[], Awaitable[bool]],
+    timeout_seconds: float,
+    dependency_error: type[Exception],
+) -> DependencyCheck:
+    start = time.monotonic()
+    try:
+        healthy = await asyncio.wait_for(probe(), timeout=timeout_seconds)
+    except dependency_error, OSError, ValueError:
+        healthy = False
+
+    return DependencyCheck(
+        status="ok" if healthy else "unavailable",
+        latency_ms=round((time.monotonic() - start) * 1000, 2),
+    )
+
+
 async def check_storage(database: Database, timeout_seconds: float) -> DependencyCheck:
     """Verify Postgres reachability with a bounded SELECT 1 probe.
 
     Returns only health status and elapsed latency without leaking connection
     strings or raw database error details.
     """
-    start = time.monotonic()
 
-    async def _probe() -> None:
+    async def _probe() -> bool:
         async with database.sessions() as session:
             await session.execute(sa.select(1))
+        return True
 
-    try:
-        await asyncio.wait_for(_probe(), timeout=timeout_seconds)
-        status: Literal["ok", "unavailable"] = "ok"
-    except SQLAlchemyError, OSError, ValueError:
-        status = "unavailable"
-
-    latency_ms = round((time.monotonic() - start) * 1000, 2)
-    return DependencyCheck(status=status, latency_ms=latency_ms)
+    return await _run_probe(_probe, timeout_seconds, SQLAlchemyError)
 
 
 async def check_model_provider(
@@ -81,7 +91,6 @@ async def check_model_provider(
     errors, and timeouts are reported as "unavailable" without leaking
     credentials or upstream response bodies.
     """
-    start = time.monotonic()
     models_url = f"{provider_url.rstrip('/')}/models"
 
     async def _probe() -> bool:
@@ -92,14 +101,7 @@ async def check_model_provider(
             )
             return response.is_success
 
-    try:
-        ok = await asyncio.wait_for(_probe(), timeout=timeout_seconds)
-        status: Literal["ok", "unavailable"] = "ok" if ok else "unavailable"
-    except httpx.HTTPError, OSError, ValueError:
-        status = "unavailable"
-
-    latency_ms = round((time.monotonic() - start) * 1000, 2)
-    return DependencyCheck(status=status, latency_ms=latency_ms)
+    return await _run_probe(_probe, timeout_seconds, httpx.HTTPError)
 
 
 async def run_readiness_checks(
