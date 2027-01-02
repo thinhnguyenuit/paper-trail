@@ -85,6 +85,18 @@ def isolated_postgres_schema() -> Iterator[tuple[str, str]]:
             "  postgresql://user:pass@localhost/neondb  ",
             "postgresql+psycopg://user:pass@localhost/neondb",
         ),
+        (
+            "postgres://localhost/db?options=https://example.com",
+            "postgresql+psycopg://localhost/db?options=https://example.com",
+        ),
+        (
+            "host=/tmp dbname=paper",
+            "postgresql+psycopg:///paper?host=%2Ftmp",
+        ),
+        (
+            "host=/tmp port=5432 dbname=paper",
+            "postgresql+psycopg:///paper?host=%2Ftmp&port=5432",
+        ),
     ],
 )
 def test_normalize_alembic_url_valid(raw_url: str, expected: str) -> None:
